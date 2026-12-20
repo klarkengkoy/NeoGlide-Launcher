@@ -3,7 +3,7 @@ package com.smyddevstudio.neoglidelauncher.ui.home.components
 import android.content.ComponentName
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -29,13 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -50,16 +49,14 @@ fun HomeContextMenu(
     isRightAligned: Boolean = false,
     isBottomAligned: Boolean = false,
     onOpenWidgets: () -> Unit,
-    onAddApp: () -> Unit,
+    onAddApp: (() -> Unit)? = null,
+    addAppLabel: String = "Add Application",
     onOpenLauncherSettings: () -> Unit
 ) {
     if (expanded) {
         val density = LocalDensity.current
         val offsetPx = with(density) {
-            IntOffset(
-                offset.x.roundToPx(),
-                offset.y.roundToPx()
-            )
+            IntOffset(offset.x.roundToPx(), offset.y.roundToPx())
         }
 
         Popup(
@@ -78,6 +75,7 @@ fun HomeContextMenu(
                 onDismissRequest = onDismissRequest,
                 onOpenWidgets = onOpenWidgets,
                 onAddApp = onAddApp,
+                addAppLabel = addAppLabel,
                 onOpenLauncherSettings = onOpenLauncherSettings
             )
         }
@@ -89,21 +87,28 @@ fun HomeContextMenuContent(
     isRightAligned: Boolean,
     onDismissRequest: () -> Unit,
     onOpenWidgets: () -> Unit,
-    onAddApp: () -> Unit,
+    onAddApp: (() -> Unit)? = null,
+    addAppLabel: String = "Add Application",
     onOpenLauncherSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    
-    Column(
-        modifier = Modifier.width(IntrinsicSize.Max),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = if (isRightAligned) Alignment.End else Alignment.Start
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+
+    // Single unified minimalist card with subtle hairline dividers
+    Surface(
+        modifier = Modifier
+            .width(IntrinsicSize.Max)
+            .widthIn(max = 260.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
-        // QUICK ADD SEGMENT
-        MenuSegment {
-            Column {
+        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+            if (onAddApp != null) {
                 HomeMenuItem(
-                    text = "Add Application",
+                    text = addAppLabel,
                     icon = Icons.Default.Add,
                     isRightAligned = isRightAligned,
                     onClick = {
@@ -111,134 +116,71 @@ fun HomeContextMenuContent(
                         onAddApp()
                     }
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                )
-                HomeMenuItem(
-                    text = "Add Widgets",
-                    icon = Icons.Default.Widgets,
-                    isRightAligned = isRightAligned,
-                    onClick = {
-                        onDismissRequest()
-                        onOpenWidgets()
-                    }
-                )
             }
-        }
-
-        // CUSTOMIZATION SEGMENT
-        MenuSegment(
-            onClick = {
-                onDismissRequest()
-                try {
-                    val intent = Intent(Intent.ACTION_SET_WALLPAPER)
-                    context.startActivity(Intent.createChooser(intent, "Select Wallpaper"))
-                } catch (_: Exception) {
-                    val intent = Intent(Intent.ACTION_MAIN).apply {
-                        addCategory(Intent.CATEGORY_LAUNCHER)
-                        component = ComponentName("com.android.settings", "com.android.settings.Settings\$WallpaperSettingsActivity")
-                    }
-                    try {
-                        context.startActivity(intent)
-                    } catch (_: Exception) {
-                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                    }
+            HomeMenuItem(
+                text = "Add Widgets",
+                icon = Icons.Default.Widgets,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    onOpenWidgets()
                 }
-            }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        Icons.Default.Palette, 
-                        contentDescription = null, 
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-                Text(
-                    text = "Wallpapers", 
-                    style = MaterialTheme.typography.bodyMedium, 
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start
-                )
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        Icons.Default.Palette, 
-                        contentDescription = null, 
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        // SETTINGS SEGMENT
-        MenuSegment {
-            Column {
-                HomeMenuItem(
-                    text = "Launcher Settings",
-                    icon = Icons.Default.Tune,
-                    isRightAligned = isRightAligned,
-                    onClick = {
-                        onDismissRequest()
-                        onOpenLauncherSettings()
-                    }
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                )
-                HomeMenuItem(
-                    text = "System Settings",
-                    icon = Icons.Default.Settings,
-                    isRightAligned = isRightAligned,
-                    onClick = {
-                        onDismissRequest()
-                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MenuSegment(
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.surface,
-    onClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit
-) {
-    Surface(
-        modifier = modifier
-            .width(IntrinsicSize.Max)
-            .border(
-                width = 0.5.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(26.dp)
             )
-            .then(
-                if (onClick != null) Modifier.clip(RoundedCornerShape(26.dp)).clickable(onClick = onClick)
-                else Modifier
-            ),
-        shape = RoundedCornerShape(26.dp),
-        color = color,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp
-    ) {
-        content()
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+
+            HomeMenuItem(
+                text = "Wallpapers",
+                icon = Icons.Default.Palette,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    try {
+                        val intent = Intent(Intent.ACTION_SET_WALLPAPER)
+                        context.startActivity(Intent.createChooser(intent, "Select Wallpaper"))
+                    } catch (_: Exception) {
+                        val intent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_LAUNCHER)
+                            component = ComponentName("com.android.settings", "com.android.settings.Settings\$WallpaperSettingsActivity")
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }
+                    }
+                }
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+
+            HomeMenuItem(
+                text = "Launcher Settings",
+                icon = Icons.Default.Tune,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    onOpenLauncherSettings()
+                }
+            )
+            HomeMenuItem(
+                text = "System Settings",
+                icon = Icons.Default.Settings,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            )
+        }
     }
 }
 
@@ -246,6 +188,7 @@ private fun MenuSegment(
 private fun HomeMenuItem(
     text: String,
     icon: ImageVector,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     isRightAligned: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -253,33 +196,32 @@ private fun HomeMenuItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
     ) {
         if (!isRightAligned) {
             Icon(
-                icon,
+                imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface
+                modifier = Modifier.size(18.dp),
+                tint = tint
             )
             Spacer(modifier = Modifier.width(12.dp))
         }
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start
+            fontWeight = FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurface
         )
         if (isRightAligned) {
             Spacer(modifier = Modifier.width(12.dp))
             Icon(
-                icon,
+                imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface
+                modifier = Modifier.size(18.dp),
+                tint = tint
             )
         }
     }

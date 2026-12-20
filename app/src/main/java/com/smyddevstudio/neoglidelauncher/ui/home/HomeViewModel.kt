@@ -5,16 +5,24 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.RectF
+import android.os.Bundle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smyddevstudio.neoglidelauncher.data.local.entity.WidgetEntity
-import com.smyddevstudio.neoglidelauncher.data.repository.AppLabelMode
 import com.smyddevstudio.neoglidelauncher.data.repository.AppRepository
 import com.smyddevstudio.neoglidelauncher.data.repository.CategoryRepository
 import com.smyddevstudio.neoglidelauncher.data.repository.HomeRepository
+import com.smyddevstudio.neoglidelauncher.data.repository.RssArticle
+import com.smyddevstudio.neoglidelauncher.data.repository.RssFeedSource
+import com.smyddevstudio.neoglidelauncher.data.repository.RssRepository
+import com.smyddevstudio.neoglidelauncher.data.repository.SearchProvider
+import com.smyddevstudio.neoglidelauncher.data.repository.SearchRepository
+import com.smyddevstudio.neoglidelauncher.data.repository.UserPreferences
 import com.smyddevstudio.neoglidelauncher.data.repository.UserPreferencesRepository
 import com.smyddevstudio.neoglidelauncher.data.repository.WidgetRepository
+import com.smyddevstudio.neoglidelauncher.domain.model.AppCategory
 import com.smyddevstudio.neoglidelauncher.domain.model.AppModel
 import com.smyddevstudio.neoglidelauncher.domain.model.AppShortcut
 import com.smyddevstudio.neoglidelauncher.service.NeoGlideNotificationListener
@@ -22,6 +30,9 @@ import com.smyddevstudio.neoglidelauncher.ui.layout.LayoutManager
 import com.smyddevstudio.neoglidelauncher.ui.layout.WidgetUtils
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,11 +40,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.Collator
+import java.util.Locale
 import javax.inject.Inject
 
 sealed class HomeItem {
@@ -43,48 +62,23 @@ sealed class HomeItem {
     abstract val spanX: Float
     abstract val spanY: Float
 
-    val uniqueKey: String get() = when(this) {
-        is App -> "APP_$id"
-        is Folder -> "FOLDER_$id"
-        is Widget -> "WIDGET_$id"
-    }
-
-    data class App(
-        override val id: Int,
-        val appModel: AppModel,
-        override val row: Float,
-        override val column: Float,
-        override val spanX: Float = 1f,
-        override val spanY: Float = 1f,
-    ) : HomeItem()
-
     data class Widget(
-        override val id: Int, // uses widgetId
+        override val id: Int,
         val widgetEntity: WidgetEntity,
         override val row: Float,
         override val column: Float,
         override val spanX: Float,
         override val spanY: Float,
     ) : HomeItem()
-
-    data class Folder(
-        override val id: Int,
-        val label: String,
-        val apps: List<AppModel>,
-        override val row: Float,
-        override val column: Float,
-        override val spanX: Float = 1f,
-        override val spanY: Float = 1f,
-    ) : HomeItem()
 }
 
 sealed class UiEvent {
     data class ShowToast(val message: String) : UiEvent()
-    data class FolderCreated(val folderId: Int) : UiEvent()
     data class RequestWidgetBind(val widgetId: Int, val provider: ComponentName) : UiEvent()
     data class RequestWidgetConfig(val widgetId: Int) : UiEvent()
 }
 
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -93,6 +87,8 @@ class HomeViewModel @Inject constructor(
     private val homeRepository: HomeRepository,
     private val categoryRepository: CategoryRepository,
     private val userPreferencesRepository: UserPreferencesRepository,
+    private val searchRepository: SearchRepository,
+    private val rssRepository: RssRepository,
     val appWidgetManager: AppWidgetManager,
     val appWidgetHost: AppWidgetHost,
 ) : ViewModel() {
@@ -100,11 +96,18 @@ class HomeViewModel @Inject constructor(
     private val _uiEvent = MutableSharedFlow<UiEvent>()
     val uiEvent = _uiEvent.asSharedFlow()
 
+    private val _returnHomeEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val returnHomeEvent = _returnHomeEvent.asSharedFlow()
+
+    fun requestReturnHome() {
+        _returnHomeEvent.tryEmit(Unit)
+    }
+
     private val _refreshTrigger = MutableStateFlow(0)
     val refreshTrigger = _refreshTrigger.asStateFlow()
 
     private val preferences = userPreferencesRepository.userPreferencesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, com.smyddevstudio.neoglidelauncher.data.repository.UserPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
     fun triggerIconRefresh() {
         _refreshTrigger.value += 1
@@ -120,176 +123,85 @@ class HomeViewModel @Inject constructor(
         _isSplashScreenFinished.value = true
     }
 
-    private var lastAppLaunchFromDrawerTimestamp: Long = 0
+    val activeNotifications: StateFlow<Map<String, Int>> = NeoGlideNotificationListener.activeNotifications
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    fun recordDrawerAppLaunch() {
-        lastAppLaunchFromDrawerTimestamp = System.currentTimeMillis()
-    }
+    val notificationPreviews: StateFlow<Map<String, String>> = NeoGlideNotificationListener.notificationPreviews
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    fun shouldCloseDrawerOnReturn(): Boolean {
-        if (lastAppLaunchFromDrawerTimestamp == 0L) return false
-        val elapsed = System.currentTimeMillis() - lastAppLaunchFromDrawerTimestamp
-        // Reset timestamp after check to prevent repeated triggers from same launch
-        lastAppLaunchFromDrawerTimestamp = 0L
-        return elapsed > 10000L // 10 seconds
-    }
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    fun isWithinPeekWindow(): Boolean {
-        if (lastAppLaunchFromDrawerTimestamp == 0L) return false
-        val elapsed = System.currentTimeMillis() - lastAppLaunchFromDrawerTimestamp
-        return elapsed <= 10000L
+    private val _webSuggestions = MutableStateFlow<List<String>>(emptyList())
+    val webSuggestions: StateFlow<List<String>> = _webSuggestions.asStateFlow()
+
+    fun onSearchQueryChanged(query: String) {
+        _searchQuery.value = query
+        if (query.isBlank()) {
+            _webSuggestions.value = emptyList()
+        }
     }
 
     init {
-        viewModelScope.launch {
-            // Check for first install provisioning
-            userPreferencesRepository.userPreferencesFlow
-                .map { it.isFirstInstallRun }
-                .distinctUntilChanged()
-                .collect { isFirst ->
-                    if (isFirst) {
-                        // Wait for database to be ready before provisioning
-                        appRepository.isDatabaseReady.first { it }
-                        provisionDefaultHomeApps()
-                    }
-                }
-        }
-
         var lastColumns = -1
         var lastMaxRows = -1
 
+        // Re-check widget bounds when the user shrinks the widget grid size
         viewModelScope.launch {
-            // Monitor grid size and label mode for sanitization
-            combine(
-                userPreferencesRepository.userPreferencesFlow.map { it.gridSize }.distinctUntilChanged(),
-                userPreferencesRepository.userPreferencesFlow.map { it.appLabelMode }.distinctUntilChanged(),
-            ) { size, labelMode -> size to labelMode }
-                .collect { (size, labelMode) ->
+            userPreferencesRepository.userPreferencesFlow
+                .map { it.gridSize }
+                .distinctUntilChanged()
+                .collect { size ->
                     val screenWidthDp = context.resources.configuration.screenWidthDp
                     val screenHeightDp = context.resources.configuration.screenHeightDp
-
-                    // VM STABILITY: Use estimated standard insets to match UI grid capacity
                     val layoutConfig = LayoutManager.calculateConfig(
-                        screenWidthDp = screenWidthDp.dp, 
-                        screenHeightDp = screenHeightDp.dp, 
+                        screenWidthDp = screenWidthDp.dp,
+                        screenHeightDp = screenHeightDp.dp,
                         densitySetting = size,
-                        topInset = 80.dp,
-                        bottomInset = 48.dp,
-                        showLabels = (labelMode == AppLabelMode.HOME_ONLY) || (labelMode == AppLabelMode.BOTH)
+                        showLabels = false
                     )
                     val columns = layoutConfig.totalColumns
                     val maxRows = layoutConfig.totalRows
-
-                    // Only sanitize if the grid actually shrank
-                    if ((lastColumns != -1) && ((columns < lastColumns) || (maxRows < lastMaxRows))) {
-                        sanitizeGridItems(columns, maxRows)
+                    if (lastColumns != -1 && (columns < lastColumns || maxRows < lastMaxRows)) {
+                        sanitizeWidgetsForGridChange(columns, maxRows)
                     }
-
                     lastColumns = columns.toInt()
                     lastMaxRows = maxRows.toInt()
                 }
         }
-    }
 
-    private suspend fun provisionDefaultHomeApps() {
-        val coreApps = appRepository.getCoreAppsForProvisioning()
-        if (coreApps.isNotEmpty()) {
-            val prefs = userPreferencesRepository.userPreferencesFlow.first()
-            val screenWidthDp = context.resources.configuration.screenWidthDp
-            val screenHeightDp = context.resources.configuration.screenHeightDp
-            val layoutConfig = LayoutManager.calculateConfig(
-                screenWidthDp = screenWidthDp.dp, 
-                screenHeightDp = screenHeightDp.dp, 
-                densitySetting = prefs.gridSize,
-                topInset = 80.dp,
-                bottomInset = 48.dp,
-                showLabels = (prefs.appLabelMode == AppLabelMode.HOME_ONLY) || (prefs.appLabelMode == AppLabelMode.BOTH)
-            )
-            val snapFactor = LayoutManager.SNAP_FACTOR
+        // Google web suggestions for Universal Search
+        combine(_searchQuery, preferences) { query, prefs ->
+            query to prefs.searchProvider
+        }
+            .distinctUntilChanged()
+            .debounce(300)
+            .flatMapLatest { (query, provider) ->
+                flow {
+                    if (query.isNotBlank() && provider == SearchProvider.GOOGLE) {
+                        emit(searchRepository.getWebSuggestions(query))
+                    } else {
+                        emit(emptyList())
+                    }
+                }
+            }
+            .onEach { _webSuggestions.value = it }
+            .launchIn(viewModelScope)
 
-            val appCount = coreApps.size
-            val totalCols = layoutConfig.totalColumns
-
-            // Symmetric Balanced Math:
-            // 1. Calculate a unified gap by distributing space across apps AND margins
-            val rawGap = if (appCount > 1) (totalCols - appCount) / appCount else 0f
-            val snappedGap = Math.floor(rawGap.toDouble() * snapFactor).toFloat() / snapFactor
-
-            // 2. Center the group based on this gap and snap the start position
-            val groupWidth = appCount + (appCount - 1) * snappedGap
-            val startCol = Math.round(((totalCols - groupWidth) / 2f) * snapFactor) / snapFactor
-
-            coreApps.forEachIndexed { index, packageName ->
-                // Calculate position using snapped parameters to ensure grid alignment and symmetry
-                val rawCol = startCol + index * (1f + snappedGap)
-                val rawRow = 99f // Use Dock Marker for dynamic positioning
-
-                homeRepository.addHomeApp(
-                    com.smyddevstudio.neoglidelauncher.data.local.entity.HomeAppEntity(
-                        packageName = packageName,
-                        row = rawRow,
-                        column = rawCol
-                    )
-                )
+        // Seed default favorites (Browser, Messaging, Calls, AI, Camera) when none are marked yet
+        viewModelScope.launch {
+            appRepository.isDatabaseReady.first { it }
+            val apps = appRepository.allApps.first()
+            if (apps.isNotEmpty() && apps.none { it.isFavorite }) {
+                appRepository.getCoreAppsForProvisioning().take(5).forEach { pkg ->
+                    appRepository.setFavorite(pkg, true)
+                }
+            }
+            if (userPreferencesRepository.userPreferencesFlow.first().isFirstInstallRun) {
+                userPreferencesRepository.setFirstInstallRun(isFirst = false)
             }
         }
-        userPreferencesRepository.setFirstInstallRun(isFirst = false)
     }
-
-    val activeNotifications: StateFlow<Map<String, Int>> = NeoGlideNotificationListener.activeNotifications
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
-
-    val homeItems: StateFlow<List<HomeItem>> = combine(
-        appRepository.allApps,
-        homeRepository.allHomeApps,
-        homeRepository.allWidgets,
-        homeRepository.allFolders
-    ) { apps, homeApps, widgets, folders ->
-        // Avoid emitting items if apps list is empty but we expect to have home items
-        // This prevents folders appearing empty for a split second on rerun
-        if (apps.isEmpty() && (homeApps.isNotEmpty() || folders.isNotEmpty())) {
-            return@combine emptyList()
-        }
-
-        val appItems = homeApps.mapNotNull { homeApp ->
-            apps.find { it.packageName == homeApp.packageName }?.let { appModel ->
-                HomeItem.App(
-                    id = homeApp.id,
-                    appModel = appModel,
-                    row = homeApp.row,
-                    column = homeApp.column,
-                    spanX = homeApp.spanX,
-                    spanY = homeApp.spanY
-                )
-            }
-        }
-        val widgetItems = widgets.map { widget ->
-            HomeItem.Widget(
-                id = widget.widgetId,
-                widgetEntity = widget,
-                row = widget.row,
-                column = widget.column,
-                spanX = widget.spanX,
-                spanY = widget.spanY
-            )
-        }
-
-        val folderItems = folders.map { folderWithApps ->
-            HomeItem.Folder(
-                id = folderWithApps.folder.id,
-                label = folderWithApps.folder.label,
-                apps = folderWithApps.apps.mapNotNull { folderApp ->
-                    apps.find { it.packageName == folderApp.packageName }
-                },
-                row = folderWithApps.folder.row,
-                column = folderWithApps.folder.column
-            )
-        }
-
-        appItems + widgetItems + folderItems
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-
 
     val allApps: StateFlow<List<AppModel>> = combine(
         appRepository.allApps,
@@ -299,10 +211,12 @@ class HomeViewModel @Inject constructor(
         apps.map { app ->
             val override = overrideMap[app.category.name]
             if (override != null) {
-                app.copy(category = app.category.copy(
-                    label = override.label ?: app.category.label,
-                    iconName = override.iconName ?: app.category.iconName
-                ))
+                app.copy(
+                    category = app.category.copy(
+                        label = override.label ?: app.category.label,
+                        iconName = override.iconName ?: app.category.iconName
+                    )
+                )
             } else app
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -316,37 +230,228 @@ class HomeViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val availableAppsForPicker: StateFlow<List<AppModel>> = combine(
+    val visibleApps: StateFlow<List<AppModel>> = combine(
         allApps,
-        homeItems
-    ) { apps, items ->
-        val homePackages = mutableSetOf<String>()
-        items.forEach { item ->
-            when (item) {
-                is HomeItem.App -> homePackages.add(item.appModel.packageName)
-                is HomeItem.Folder -> item.apps.forEach { homePackages.add(it.packageName) }
-                else -> {}
+        preferences
+    ) { apps, prefs ->
+        val collator = Collator.getInstance(Locale.getDefault()).apply {
+            strength = Collator.PRIMARY
+        }
+        apps.filter { it.packageName !in prefs.hiddenPackages }
+            .sortedWith { a, b -> collator.compare(a.label, b.label) }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val favoriteApps: StateFlow<List<AppModel>> = visibleApps
+        .map { apps -> apps.filter { it.isFavorite } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeCategories: StateFlow<List<AppCategory>> = combine(
+        visibleApps,
+        preferences
+    ) { apps, prefs ->
+        val orderMap = prefs.orderedCategories.withIndex().associate { it.value to it.index }
+        apps.asSequence()
+            .map { it.category }
+            .filter { it.name != AppCategory.FOLDER.name && it.name != AppCategory.HIDDEN.name }
+            .distinctBy { it.name }
+            .sortedWith(
+                compareBy<AppCategory> { it.name == AppCategory.OTHER.name }
+                    .thenBy { orderMap[it.name] ?: Int.MAX_VALUE }
+                    .thenBy { it.displayName.lowercase() }
+            )
+            .toList()
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val widgetsByPage: StateFlow<Map<Int, List<HomeItem.Widget>>> = homeRepository.allWidgets
+        .map { widgets ->
+            widgets.map { widget ->
+                HomeItem.Widget(
+                    id = widget.widgetId,
+                    widgetEntity = widget,
+                    row = widget.row,
+                    column = widget.column,
+                    spanX = widget.spanX,
+                    spanY = widget.spanY
+                )
+            }.groupBy { it.widgetEntity.pageIndex }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    // Auto-expanding widget pages: always keeps 1 empty page after the last occupied page
+    val widgetPageCount: StateFlow<Int> = widgetsByPage
+        .map { byPage ->
+            val maxOccupiedPage = byPage.filterValues { it.isNotEmpty() }.keys.maxOrNull() ?: -1
+            (maxOccupiedPage + 2).coerceIn(1, 9)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1)
+
+    fun toggleFavorite(packageName: String, isFavorite: Boolean) {
+        viewModelScope.launch {
+            appRepository.setFavorite(packageName, isFavorite)
+        }
+    }
+
+    fun expandNotificationShade() {
+        try {
+            @Suppress("WrongConstant")
+            val service = context.getSystemService("statusbar") ?: return
+            val statusBarManager = Class.forName("android.app.StatusBarManager")
+            val method = statusBarManager.getMethod("expandNotificationsPanel")
+            method.invoke(service)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---- Lazy-loaded Ad-Free RSS / News Feed ----
+    val rssFeeds: StateFlow<List<RssFeedSource>> = preferences
+        .map { rssRepository.decodeFeeds(it.rssFeedsJson) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RssRepository.DEFAULT_FEEDS)
+
+    private val _rssArticles = MutableStateFlow<List<RssArticle>>(emptyList())
+    val rssArticles: StateFlow<List<RssArticle>> = _rssArticles.asStateFlow()
+
+    private val _isFeedLoading = MutableStateFlow(false)
+    val isFeedLoading: StateFlow<Boolean> = _isFeedLoading.asStateFlow()
+
+    private val _feedError = MutableStateFlow<String?>(null)
+    val feedError: StateFlow<String?> = _feedError.asStateFlow()
+
+    fun loadFeedIfNeeded(force: Boolean = false) {
+        if (_isFeedLoading.value) return
+        viewModelScope.launch {
+            _isFeedLoading.value = true
+            _feedError.value = null
+            try {
+                val sources = rssRepository.decodeFeeds(userPreferencesRepository.userPreferencesFlow.first().rssFeedsJson)
+                val fetched = rssRepository.fetchArticles(sources, forceRefresh = force)
+                _rssArticles.value = fetched
+                if (fetched.isEmpty() && sources.any { it.enabled }) {
+                    _feedError.value = "Could not load feeds. Check your connection."
+                }
+            } catch (_: Exception) {
+                _feedError.value = "Could not load feeds. Check your connection."
+            } finally {
+                _isFeedLoading.value = false
             }
         }
-        apps.asSequence()
-            .filter { it.packageName !in homePackages }
-            .sortedBy { it.label }
-            .toList()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
 
-    // WIDGET PICKER STATE
+    fun toggleRssFeed(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = rssFeeds.value.map { if (it.id == id) it.copy(enabled = enabled) else it }
+            userPreferencesRepository.updateRssFeedsJson(rssRepository.encodeFeeds(updated))
+            loadFeedIfNeeded(force = true)
+        }
+    }
+
+    fun addCustomRssFeed(name: String, url: String) {
+        viewModelScope.launch {
+            val newFeed = RssFeedSource(
+                id = "custom_${System.currentTimeMillis()}",
+                name = name.trim(),
+                url = url.trim(),
+                enabled = true,
+                isCustom = true
+            )
+            val updated = rssFeeds.value + newFeed
+            userPreferencesRepository.updateRssFeedsJson(rssRepository.encodeFeeds(updated))
+            loadFeedIfNeeded(force = true)
+        }
+    }
+
+    fun removeRssFeed(id: String) {
+        viewModelScope.launch {
+            val updated = rssFeeds.value.filterNot { it.id == id }
+            userPreferencesRepository.updateRssFeedsJson(rssRepository.encodeFeeds(updated))
+            loadFeedIfNeeded(force = true)
+        }
+    }
+
+    // ---- Exact live widget grid metrics from WidgetPageCanvas ----
+    private var liveWidgetGridConfig: LayoutManager.LayoutConfig? = null
+
+    fun updateWidgetGridConfig(config: LayoutManager.LayoutConfig) {
+        liveWidgetGridConfig = config
+    }
+
+    fun getCollidingWidgetIds(
+        widgetId: Int,
+        pageIndex: Int,
+        row: Float,
+        col: Float,
+        spanX: Float,
+        spanY: Float
+    ): Set<Int> {
+        val epsilon = 0.05f
+        val rect = RectF(col + epsilon, row + epsilon, col + spanX - epsilon, row + spanY - epsilon)
+        return widgetsByPage.value[pageIndex].orEmpty()
+            .asSequence()
+            .filter { other ->
+                if (other.id == widgetId) return@filter false
+                val otherRect = RectF(
+                    other.column + epsilon,
+                    other.row + epsilon,
+                    other.column + other.spanX - epsilon,
+                    other.row + other.spanY - epsilon
+                )
+                RectF.intersects(rect, otherRect)
+            }
+            .map { it.id }
+            .toSet()
+    }
+
+    private fun isWidgetSpaceFree(
+        widgetId: Int,
+        pageIndex: Int,
+        row: Float,
+        col: Float,
+        spanX: Float,
+        spanY: Float
+    ): Boolean = getCollidingWidgetIds(widgetId, pageIndex, row, col, spanX, spanY).isEmpty()
+
+    fun reconfigureWidget(widgetId: Int) {
+        viewModelScope.launch {
+            _uiEvent.emit(UiEvent.RequestWidgetConfig(widgetId))
+        }
+    }
+
+    fun moveWidgetToPage(widgetId: Int, targetPageIndex: Int) {
+        viewModelScope.launch {
+            val widget = widgetsByPage.value.values.flatten().find { it.id == widgetId } ?: return@launch
+            val safeTarget = targetPageIndex.coerceIn(0, 8)
+            val config = liveWidgetGridConfig ?: run {
+                val prefs = userPreferencesRepository.userPreferencesFlow.first()
+                LayoutManager.calculateConfig(
+                    screenWidthDp = context.resources.configuration.screenWidthDp.dp,
+                    screenHeightDp = context.resources.configuration.screenHeightDp.dp,
+                    densitySetting = prefs.gridSize,
+                    showLabels = false
+                )
+            }
+            val freeSpot = findAvailableSpaceForWidget(
+                prefRow = widget.row,
+                prefCol = widget.column,
+                spanX = widget.spanX,
+                spanY = widget.spanY,
+                maxRows = config.totalRows,
+                columns = config.totalColumns,
+                pageIndex = safeTarget,
+                ignoreWidgetId = widgetId
+            )
+            if (freeSpot != null) {
+                widgetRepository.moveWidgetToPage(widgetId, safeTarget, freeSpot.first, freeSpot.second)
+            } else {
+                _uiEvent.emit(UiEvent.ShowToast("Target widget page is full"))
+            }
+        }
+    }
+
     private val _pendingWidgetRow = MutableStateFlow(0f)
     private val _pendingWidgetCol = MutableStateFlow(0f)
-    private val _pendingWidgetInfo = MutableStateFlow<AppWidgetProviderInfo?>(null)
-
-    fun setPendingWidgetPosition(row: Float, col: Float) {
-        _pendingWidgetRow.value = row
-        _pendingWidgetCol.value = col
-    }
-
-    fun setPendingWidgetInfo(info: AppWidgetProviderInfo?) {
-        _pendingWidgetInfo.value = info
-    }
+    private val _pendingWidgetPage = MutableStateFlow(0)
 
     val appsWithWidgets: StateFlow<List<AppModel>> = allApps.map { apps ->
         val providers = appWidgetManager.installedProviders
@@ -361,302 +466,108 @@ class HomeViewModel @Inject constructor(
         return appWidgetManager.installedProviders.filter { it.provider.packageName == packageName }
     }
 
-    fun updateItemPosition(item: HomeItem, newRow: Float, newCol: Float, maxRows: Float = 10f) {
+    private fun sanitizeWidgetsForGridChange(columns: Float, maxRows: Float) {
         viewModelScope.launch {
-            // Check for collisions and potential merges
-            when (val collisionResult = checkCollision(item, newRow, newCol, maxRows = maxRows, ignoreUniqueKey = item.uniqueKey)) {
-                is CollisionResult.None -> {
-                    when (item) {
-                        is HomeItem.App -> homeRepository.updateHomeAppPosition(item.id, newRow, newCol)
-                        is HomeItem.Widget -> homeRepository.updateWidgetBounds(item.id, newRow, newCol, item.spanX, item.spanY)
-                        is HomeItem.Folder -> homeRepository.updateFolderPosition(item.id, newRow, newCol)
-                    }
-                }
-                is CollisionResult.MergeApps -> {
-                    if (item is HomeItem.App) {
-                        val newFolderId = homeRepository.createFolderFromApps(
-                            appA = com.smyddevstudio.neoglidelauncher.data.local.entity.HomeAppEntity(
-                                id = item.id,
-                                packageName = item.appModel.packageName,
-                                row = item.row,
-                                column = item.column
-                            ),
-                            appB = com.smyddevstudio.neoglidelauncher.data.local.entity.HomeAppEntity(
-                                id = collisionResult.targetApp.id,
-                                packageName = collisionResult.targetApp.appModel.packageName,
-                                row = collisionResult.targetApp.row,
-                                column = collisionResult.targetApp.column
+            val epsilon = 0.05f
+            val snapFactor = LayoutManager.SNAP_FACTOR
+            val step = 1f / snapFactor
+            val removedLabels = mutableListOf<String>()
+
+            widgetsByPage.value.forEach { (_, pageWidgets) ->
+                val bookedRects = mutableListOf<RectF>()
+                pageWidgets.forEach { widget ->
+                    val currentRect = RectF(
+                        widget.column + epsilon,
+                        widget.row + epsilon,
+                        widget.column + widget.spanX - epsilon,
+                        widget.row + widget.spanY - epsilon
+                    )
+                    val isInside = widget.column + widget.spanX <= columns && widget.row + widget.spanY <= maxRows
+                    val isColliding = bookedRects.any { RectF.intersects(it, currentRect) }
+
+                    if (isInside && !isColliding) {
+                        bookedRects.add(currentRect)
+                    } else {
+                        var foundRow = -1f
+                        var foundCol = -1f
+                        outer@ for (rowIdx in 0 until (maxRows * snapFactor).toInt()) {
+                            for (colIdx in 0 until (columns * snapFactor).toInt()) {
+                                val r = rowIdx * step
+                                val c = colIdx * step
+                                if (c + widget.spanX > columns || r + widget.spanY > maxRows) continue
+                                val targetRect = RectF(c + epsilon, r + epsilon, c + widget.spanX - epsilon, r + widget.spanY - epsilon)
+                                if (bookedRects.any { RectF.intersects(it, targetRect) }) continue
+                                foundRow = r
+                                foundCol = c
+                                break@outer
+                            }
+                        }
+
+                        if (foundRow != -1f) {
+                            bookedRects.add(
+                                RectF(foundCol + epsilon, foundRow + epsilon, foundCol + widget.spanX - epsilon, foundRow + widget.spanY - epsilon)
                             )
-                        )
-                        if (newFolderId != -1) {
-                            _uiEvent.emit(UiEvent.FolderCreated(newFolderId))
+                            widgetRepository.updateWidgetBounds(widget.id, foundRow, foundCol, widget.spanX, widget.spanY)
+                        } else {
+                            removedLabels.add(widget.widgetEntity.label)
+                            widgetRepository.removeWidget(widget.id)
                         }
-                    } else {
-                        _uiEvent.emit(UiEvent.ShowToast("Space already occupied"))
                     }
                 }
-                is CollisionResult.AddToFolder -> {
-                    if (item is HomeItem.App) {
-                        homeRepository.addAppToFolder(collisionResult.targetFolder.id, item.appModel.packageName)
-                        homeRepository.removeHomeAppById(item.id)
-                        _uiEvent.emit(UiEvent.ShowToast("Added to ${collisionResult.targetFolder.label}"))
-                    } else {
-                        _uiEvent.emit(UiEvent.ShowToast("Space already occupied"))
-                    }
-                }
-                is CollisionResult.Blocked -> {
-                    _uiEvent.emit(UiEvent.ShowToast("Space already occupied"))
-                }
+            }
+
+            if (removedLabels.isNotEmpty()) {
+                _uiEvent.emit(UiEvent.ShowToast("Removed ${removedLabels.joinToString(", ")} (No space in new grid)"))
             }
         }
     }
 
-    fun migrateLayoutForLabelMode(newMode: AppLabelMode) {
-        viewModelScope.launch {
-            val oldPrefs = userPreferencesRepository.userPreferencesFlow.first()
-            val oldShowLabels = (oldPrefs.appLabelMode == AppLabelMode.HOME_ONLY) || (oldPrefs.appLabelMode == AppLabelMode.BOTH)
-            val newShowLabels = (newMode == AppLabelMode.HOME_ONLY) || (newMode == AppLabelMode.BOTH)
-            
-            if (oldShowLabels == newShowLabels) {
-                userPreferencesRepository.updateAppLabelMode(newMode)
-                return@launch
-            }
-
-            val screenWidthDp = context.resources.configuration.screenWidthDp
-            val screenHeightDp = context.resources.configuration.screenHeightDp
-
-            val oldConfig = LayoutManager.calculateConfig(
-                screenWidthDp = screenWidthDp.dp,
-                screenHeightDp = screenHeightDp.dp,
-                densitySetting = oldPrefs.gridSize,
-                topInset = 80.dp,
-                bottomInset = 48.dp,
-                showLabels = oldShowLabels
-            )
-
-            val newConfig = LayoutManager.calculateConfig(
-                screenWidthDp = screenWidthDp.dp,
-                screenHeightDp = screenHeightDp.dp,
-                densitySetting = oldPrefs.gridSize,
-                topInset = 80.dp,
-                bottomInset = 48.dp,
-                showLabels = newShowLabels
-            )
-
-            val heightRatio = oldConfig.unitHeight.value / newConfig.unitHeight.value
-            val items = homeItems.value
-
-            // 1. Mathematically migrate all items in DB
-            items.forEach { item ->
-                val newRow = item.row * heightRatio
-                // Widgets need their spanY scaled to maintain physical size
-                val newSpanY = if (item is HomeItem.Widget) item.spanY * heightRatio else item.spanY
-                
-                when (item) {
-                    is HomeItem.App -> homeRepository.updateHomeAppPosition(item.id, newRow, item.column)
-                    is HomeItem.Folder -> homeRepository.updateFolderPosition(item.id, newRow, item.column)
-                    is HomeItem.Widget -> homeRepository.updateWidgetBounds(item.id, newRow, item.column, item.spanX, newSpanY)
-                }
-            }
-
-            // 2. Update Preference so the grid capacity and rendering updates
-            userPreferencesRepository.updateAppLabelMode(newMode)
-
-            // 3. Trigger sanitization to clean up overlaps/out-of-bounds
-            sanitizeGridItems(newConfig.totalColumns, newConfig.totalRows)
-        }
-    }
-
-    fun sanitizeGridItems(columns: Float, maxRows: Float) {
-        viewModelScope.launch {
-            val rawItems = homeItems.value
-            // Prioritize Widgets, then Folders, then Apps for space booking
-            val sortedItems = rawItems.sortedBy { 
-                when(it) {
-                    is HomeItem.Widget -> 0
-                    is HomeItem.Folder -> 1
-                    is HomeItem.App -> 2
-                }
-            }
-            
-            val removedItems = mutableListOf<String>()
-            val bookedRects = mutableListOf<android.graphics.RectF>()
-
-            sortedItems.forEach { item ->
-                val effectiveSpanY = item.spanY
-                val epsilon = 0.05f
-                
-                val currentRect = android.graphics.RectF(item.column + epsilon, item.row + epsilon, item.column + item.spanX - epsilon, item.row + effectiveSpanY - epsilon)
-                val isInside = item.column + item.spanX <= columns && item.row + effectiveSpanY <= maxRows
-                val isColliding = bookedRects.any { android.graphics.RectF.intersects(it, currentRect) }
-
-                if (isInside && !isColliding) {
-                    // Valid spot, book it
-                    bookedRects.add(android.graphics.RectF(item.column + epsilon, item.row + epsilon, item.column + item.spanX - epsilon, item.row + effectiveSpanY - epsilon))
-                } else {
-                    // Needs relocation or removal
-                    var foundRow = -1f
-                    var foundCol = -1f
-
-                    val snapFactor = LayoutManager.SNAP_FACTOR
-                    val step = 1f / snapFactor
-
-                    outer@for (rowIdx in 0 until (maxRows * snapFactor).toInt()) {
-                        for (colIdx in 0 until (columns * snapFactor).toInt()) {
-                            val row = rowIdx * step
-                            val col = colIdx * step
-
-                            if (col + item.spanX > columns || row + effectiveSpanY > maxRows) continue
-
-                            val targetRect = android.graphics.RectF(col + epsilon, row + epsilon, col + item.spanX - epsilon, row + effectiveSpanY - epsilon)
-                            if (bookedRects.any { android.graphics.RectF.intersects(it, targetRect) }) continue
-
-                            foundRow = row
-                            foundCol = col
-                            break@outer
-                        }
-                    }
-
-                    if (foundRow != -1f) {
-                        val newRect = android.graphics.RectF(foundCol + epsilon, foundRow + epsilon, foundCol + item.spanX - epsilon, foundRow + effectiveSpanY - epsilon)
-                        bookedRects.add(newRect)
-                        when (item) {
-                            is HomeItem.App -> homeRepository.updateHomeAppPosition(item.id, foundRow, foundCol)
-                            is HomeItem.Widget -> homeRepository.updateWidgetBounds(item.id, foundRow, foundCol, item.spanX, item.spanY)
-                            is HomeItem.Folder -> homeRepository.updateFolderPosition(item.id, foundRow, foundCol)
-                        }
-                    } else {
-                        val label = when (item) {
-                            is HomeItem.App -> item.appModel.label
-                            is HomeItem.Widget -> item.widgetEntity.label
-                            is HomeItem.Folder -> item.label
-                        }
-                        removedItems.add(label)
-
-                        when (item) {
-                            is HomeItem.App -> homeRepository.removeHomeAppById(item.id)
-                            is HomeItem.Widget -> widgetRepository.removeWidget(item.id)
-                            is HomeItem.Folder -> homeRepository.removeFolder(item.id)
-                        }
-                    }
-                }
-            }
-
-            if (removedItems.isNotEmpty()) {
-                _uiEvent.emit(UiEvent.ShowToast("Removed ${removedItems.joinToString(", ")} (No space in new grid)"))
-            }
-        }
-    }
-
-    private sealed class CollisionResult {
-        object None : CollisionResult()
-        object Blocked : CollisionResult()
-        data class MergeApps(val targetApp: HomeItem.App) : CollisionResult()
-        data class AddToFolder(val targetFolder: HomeItem.Folder) : CollisionResult()
-    }
-
-    private fun findAvailableSpace(
+    private fun findAvailableSpaceForWidget(
         prefRow: Float,
         prefCol: Float,
         spanX: Float,
         spanY: Float,
         maxRows: Float,
-        columns: Float
+        columns: Float,
+        pageIndex: Int,
+        ignoreWidgetId: Int = -1
     ): Pair<Float, Float>? {
-        // 1. Check if preferred spot is available
-        val tempItem = HomeItem.App(-1, AppModel("", "", com.smyddevstudio.neoglidelauncher.domain.model.AppCategory.OTHER), prefRow, prefCol, spanX, spanY)
-        if (checkCollision(tempItem, prefRow, prefCol, maxRows) is CollisionResult.None) {
-            return prefRow to prefCol
+        val pageWidgets = widgetsByPage.value[pageIndex].orEmpty().filter { it.id != ignoreWidgetId }
+        val epsilon = 0.05f
+
+        fun isFree(row: Float, col: Float): Boolean {
+            if (col < 0f || row < 0f || col + spanX > columns || row + spanY > maxRows) return false
+            val rect = RectF(col + epsilon, row + epsilon, col + spanX - epsilon, row + spanY - epsilon)
+            return pageWidgets.none { w ->
+                val other = RectF(w.column + epsilon, w.row + epsilon, w.column + w.spanX - epsilon, w.row + w.spanY - epsilon)
+                RectF.intersects(rect, other)
+            }
         }
 
-        // 2. Scan entire grid with fractional steps
+        val clampedPrefRow = prefRow.coerceIn(0f, (maxRows - spanY).coerceAtLeast(0f))
+        val clampedPrefCol = prefCol.coerceIn(0f, (columns - spanX).coerceAtLeast(0f))
+        if (isFree(clampedPrefRow, clampedPrefCol)) {
+            return clampedPrefRow to clampedPrefCol
+        }
+
         val snapFactor = LayoutManager.SNAP_FACTOR
         val step = 1f / snapFactor
-
         for (rowIdx in 0 until (maxRows * snapFactor).toInt()) {
             for (colIdx in 0 until (columns * snapFactor).toInt()) {
-                val row = rowIdx * step
-                val col = colIdx * step
-
-                // Stay within grid bounds
-                if (col + spanX > columns || row + spanY > maxRows) continue
-
-                if (checkCollision(tempItem, row, col, maxRows) is CollisionResult.None) {
-                    return row to col
-                }
+                val r = rowIdx * step
+                val c = colIdx * step
+                if (isFree(r, c)) return r to c
             }
         }
         return null
     }
 
-    private fun checkCollision(
-        draggedItem: HomeItem,
-        newRow: Float,
-        newCol: Float,
-        maxRows: Float,
-        ignoreUniqueKey: String? = null
-    ): CollisionResult {
-        val currentItems = homeItems.value
-        val epsilon = 0.05f
-        val draggedRect = android.graphics.RectF(newCol + epsilon, newRow + epsilon, newCol + draggedItem.spanX - epsilon, newRow + draggedItem.spanY - epsilon)
-
-        currentItems.forEach { item ->
-            // Skip self or ignored item via uniqueKey
-            if (item.uniqueKey == ignoreUniqueKey) return@forEach
-
-            val effectiveRow = when {
-                item.row >= 99f -> (maxRows - 1f).coerceAtLeast(0f)
-                else -> item.row
-            }
-
-            val visualCol = item.column
-
-            val itemRect = android.graphics.RectF(visualCol + epsilon, effectiveRow + epsilon, visualCol + item.spanX - epsilon, effectiveRow + item.spanY - epsilon)
-
-            if (android.graphics.RectF.intersects(draggedRect, itemRect)) {
-                // Potential merge if both are apps and overlap is significant (e.g. centers are close)
-                if (draggedItem is HomeItem.App) {
-                    if (item is HomeItem.App) {
-                        val distSq = (newRow - effectiveRow) * (newRow - effectiveRow) + (newCol - visualCol) * (newCol - visualCol)
-                        // Tighter threshold for finer grid: 0.25 radius (distSq < 0.0625)
-                        if (distSq < 0.0625f) {
-                            return CollisionResult.MergeApps(item)
-                        }
-                    } else if (item is HomeItem.Folder) {
-                        val distSq = (newRow - effectiveRow) * (newRow - effectiveRow) + (newCol - visualCol) * (newCol - visualCol)
-                        if (distSq < 0.0625f) {
-                            return CollisionResult.AddToFolder(item)
-                        }
-                    }
-                }
-                return CollisionResult.Blocked
-            }
-        }
-        return CollisionResult.None
-    }
-
-    fun isSpaceOccupied(row: Float, col: Float, spanX: Float, spanY: Float, maxRows: Float, ignoreUniqueKey: String?): Boolean {
-        val epsilon = 0.05f
-        val rect = android.graphics.RectF(col + epsilon, row + epsilon, col + spanX - epsilon, row + spanY - epsilon)
-        return homeItems.value.any { item ->
-            if (item.uniqueKey == ignoreUniqueKey) return@any false
-            
-            val effectiveRow = when {
-                item.row >= 99f -> (maxRows - 1f).coerceAtLeast(0f)
-                else -> item.row
-            }
-            val itemRect = android.graphics.RectF(item.column + epsilon, effectiveRow + epsilon, item.column + item.spanX - epsilon, effectiveRow + item.spanY - epsilon)
-            android.graphics.RectF.intersects(rect, itemRect)
-        }
-    }
-
-    fun launchApp(packageName: String, options: android.os.Bundle? = null) {
+    fun launchApp(packageName: String, options: Bundle? = null) {
         appRepository.launchApp(packageName, options)
     }
 
     suspend fun getShortcuts(packageName: String): List<AppShortcut> {
-        val shortcuts = appRepository.getShortcuts(packageName)
-        return shortcuts
+        return appRepository.getShortcuts(packageName)
     }
 
     fun launchShortcut(shortcut: AppShortcut) {
@@ -666,7 +577,7 @@ class HomeViewModel @Inject constructor(
     fun hideApp(packageName: String) {
         viewModelScope.launch {
             userPreferencesRepository.hideApp(packageName)
-            homeRepository.cleanupPackage(packageName)
+            appRepository.setFavorite(packageName, false)
         }
     }
 
@@ -682,64 +593,20 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun removeHomeApp(id: Int) {
-        viewModelScope.launch {
-            homeRepository.removeHomeAppById(id)
-        }
-    }
-
-    fun addHomeApp(packageName: String, row: Float, col: Float) {
-        viewModelScope.launch {
-            val prefs = userPreferencesRepository.userPreferencesFlow.first()
-            val screenWidthDp = context.resources.configuration.screenWidthDp
-            val screenHeightDp = context.resources.configuration.screenHeightDp
-
-            val layoutConfig = LayoutManager.calculateConfig(
-                screenWidthDp = screenWidthDp.dp, 
-                screenHeightDp = screenHeightDp.dp, 
-                densitySetting = prefs.gridSize,
-                topInset = 80.dp,
-                bottomInset = 48.dp,
-                showLabels = (prefs.appLabelMode == AppLabelMode.HOME_ONLY) || (prefs.appLabelMode == AppLabelMode.BOTH)
-            )
-            val columns = layoutConfig.totalColumns
-            val effectiveMaxRows = layoutConfig.totalRows
-
-            val (finalRow, finalCol) = findAvailableSpace(row, col, 1f, 1f, effectiveMaxRows, columns) ?: run {
-                _uiEvent.emit(UiEvent.ShowToast("Home screen is full"))
-                return@launch
-            }
-
-            homeRepository.addHomeApp(
-                com.smyddevstudio.neoglidelauncher.data.local.entity.HomeAppEntity(
-                    packageName = packageName,
-                    row = finalRow,
-                    column = finalCol
-                )
-            )
-        }
-    }
-
-    fun allocateWidgetId(): Int {
-        return appWidgetHost.allocateAppWidgetId()
-    }
-
-    fun addNewWidget(info: AppWidgetProviderInfo, row: Float, col: Float) {
+    fun addNewWidget(info: AppWidgetProviderInfo, row: Float = 0f, col: Float = 0f, pageIndex: Int = 0) {
         _pendingWidgetRow.value = row
         _pendingWidgetCol.value = col
+        _pendingWidgetPage.value = pageIndex
         val widgetId = appWidgetHost.allocateAppWidgetId()
         if (appWidgetManager.bindAppWidgetIdIfAllowed(widgetId, info.provider)) {
-            // Bound successfully. Now check if it needs configuration.
             if (info.configure != null) {
                 viewModelScope.launch {
                     _uiEvent.emit(UiEvent.RequestWidgetConfig(widgetId))
                 }
             } else {
-                // Doesn't need configuration, just add it.
                 completeWidgetConfiguration(widgetId)
             }
         } else {
-            // Needs binding permission (launch system binder)
             viewModelScope.launch {
                 _uiEvent.emit(UiEvent.RequestWidgetBind(widgetId, info.provider))
             }
@@ -754,41 +621,36 @@ class HomeViewModel @Inject constructor(
                 null
             } ?: return@launch
 
-            // Use current grid preferences for span calculation
             val prefs = userPreferencesRepository.userPreferencesFlow.first()
-            val screenWidthDp = context.resources.configuration.screenWidthDp
-            val screenHeightDp = context.resources.configuration.screenHeightDp
-
-            val layoutConfig = LayoutManager.calculateConfig(
-                screenWidthDp = screenWidthDp.dp, 
-                screenHeightDp = screenHeightDp.dp, 
+            val layoutConfig = liveWidgetGridConfig ?: LayoutManager.calculateConfig(
+                screenWidthDp = context.resources.configuration.screenWidthDp.dp,
+                screenHeightDp = context.resources.configuration.screenHeightDp.dp,
                 densitySetting = prefs.gridSize,
-                topInset = 80.dp,
-                bottomInset = 48.dp,
-                showLabels = (prefs.appLabelMode == AppLabelMode.HOME_ONLY) || (prefs.appLabelMode == AppLabelMode.BOTH)
+                showLabels = false
             )
             val columns = layoutConfig.totalColumns
             val effectiveMaxRows = layoutConfig.totalRows
-            // Widget spans are based on the full cell size
             val cellWidthDp = layoutConfig.unitWidth.value
             val cellHeightDp = layoutConfig.unitHeight.value
 
             val (spanX, spanY) = WidgetUtils.calculateProjectedWidgetSpan(
-                context = context, 
-                info = info, 
-                unitWidthDp = cellWidthDp, 
-                unitHeightDp = cellHeightDp, 
+                context = context,
+                info = info,
+                unitWidthDp = cellWidthDp,
+                unitHeightDp = cellHeightDp,
                 maxColumns = columns.toInt()
             )
 
-            // Find available space if preferred spot is taken
-            val preferredRow = _pendingWidgetRow.value
-            val preferredCol = _pendingWidgetCol.value
-
-            val (finalRow, finalCol) = findAvailableSpace(
-                preferredRow, preferredCol, spanX, spanY, effectiveMaxRows, columns
+            val (finalRow, finalCol) = findAvailableSpaceForWidget(
+                prefRow = _pendingWidgetRow.value,
+                prefCol = _pendingWidgetCol.value,
+                spanX = spanX,
+                spanY = spanY,
+                maxRows = effectiveMaxRows,
+                columns = columns,
+                pageIndex = _pendingWidgetPage.value
             ) ?: run {
-                _uiEvent.emit(UiEvent.ShowToast("Home screen is full"))
+                _uiEvent.emit(UiEvent.ShowToast("Widget page is full"))
                 appWidgetHost.deleteAppWidgetId(widgetId)
                 return@launch
             }
@@ -802,7 +664,8 @@ class HomeViewModel @Inject constructor(
                     spanX = spanX,
                     spanY = spanY,
                     row = finalRow,
-                    column = finalCol
+                    column = finalCol,
+                    pageIndex = _pendingWidgetPage.value
                 )
             )
         }
@@ -814,15 +677,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    // Removed unused onDragStart
-
     fun updateWidgetBounds(widgetId: Int, row: Float, col: Float, spanX: Float, spanY: Float, maxRows: Float = 10f) {
         viewModelScope.launch {
-            val currentWidget = homeItems.value.find { it.id == widgetId && it is HomeItem.Widget } as? HomeItem.Widget ?: return@launch
-            val tempWidget = currentWidget.copy(row = row, column = col, spanX = spanX, spanY = spanY)
+            val currentWidget = widgetsByPage.value.values.flatten().find { it.id == widgetId } ?: return@launch
+            val pageIndex = currentWidget.widgetEntity.pageIndex
 
-            val collisionResult = checkCollision(tempWidget, row, col, maxRows = maxRows, ignoreUniqueKey = tempWidget.uniqueKey)
-            if (collisionResult is CollisionResult.None) {
+            if (isWidgetSpaceFree(widgetId, pageIndex, row, col, spanX, spanY)) {
                 widgetRepository.updateWidgetBounds(widgetId, row, col, spanX, spanY)
             } else {
                 _uiEvent.emit(UiEvent.ShowToast("Space already occupied"))
@@ -852,75 +712,6 @@ class HomeViewModel @Inject constructor(
         _shouldShowDefaultPrompt.value = false
         viewModelScope.launch {
             userPreferencesRepository.updateLastDefaultPromptTime(System.currentTimeMillis())
-        }
-    }
-
-    fun updateFolderLabel(folderId: Int, label: String) {
-        viewModelScope.launch {
-            homeRepository.updateFolderLabel(folderId, label)
-        }
-    }
-
-    fun dissolveFolder(folderId: Int) {
-        viewModelScope.launch {
-            homeRepository.dissolveFolder(folderId)
-        }
-    }
-
-    fun removeFolder(folderId: Int) {
-        viewModelScope.launch {
-            homeRepository.removeFolder(folderId)
-        }
-    }
-
-    fun addAppToFolder(folderId: Int, packageName: String) {
-        viewModelScope.launch {
-            homeRepository.addAppToFolder(folderId, packageName)
-        }
-    }
-
-    fun removeAppFromFolder(folderId: Int, packageName: String, targetRow: Float, targetCol: Float) {
-        viewModelScope.launch {
-            // Find AppModel across all current apps to ensure we have valid data on rerun
-            val appModel = allApps.value.find { it.packageName == packageName } ?: run {
-                // If it's not in allApps, try the database directly as a fallback
-                appRepository.allApps.first().find { it.packageName == packageName }
-            } ?: return@launch
-
-            // PREVENT dropping back into the same folder
-            val sourceFolder = homeItems.value.find { it.id == folderId && it is HomeItem.Folder }
-            if (sourceFolder != null) {
-                val folderRect = android.graphics.RectF(sourceFolder.column, sourceFolder.row, sourceFolder.column + 1f, sourceFolder.row + 1f)
-                val dropRect = android.graphics.RectF(targetCol, targetRow, targetCol + 1f, targetRow + 1f)
-                if (android.graphics.RectF.intersects(folderRect, dropRect)) {
-                    _uiEvent.emit(UiEvent.ShowToast("Item already in this folder"))
-                    return@launch
-                }
-            }
-
-            val tempApp = HomeItem.App(
-                id = -1,
-                appModel = appModel,
-                row = targetRow,
-                column = targetCol
-            )
-
-            // Ignore the folder we are coming from during collision check
-            // Use default maxRows (10) as a fallback for folder removal if not provided,
-            // though ideally this should also be passed from UI.
-            val collisionResult = checkCollision(
-                tempApp,
-                targetRow,
-                targetCol,
-                maxRows = 10f,
-                ignoreUniqueKey = sourceFolder?.uniqueKey
-            )
-
-            if (collisionResult is CollisionResult.None) {
-                homeRepository.removeAppFromFolder(folderId, packageName, targetRow, targetCol)
-            } else {
-                _uiEvent.emit(UiEvent.ShowToast("Space already occupied"))
-            }
         }
     }
 }

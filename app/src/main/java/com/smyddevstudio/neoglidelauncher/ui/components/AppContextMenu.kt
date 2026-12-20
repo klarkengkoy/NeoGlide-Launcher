@@ -3,6 +3,7 @@ package com.smyddevstudio.neoglidelauncher.ui.components
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddHome
@@ -31,16 +33,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -63,16 +64,15 @@ fun AppContextMenu(
     onShortcutClick: (AppShortcut) -> Unit = {},
     onHideToggle: () -> Unit = {},
     onAddToHome: (() -> Unit)? = null,
+    addToHomeLabel: String = "Add to Home",
     onRemove: (() -> Unit)? = null,
+    removeLabel: String = "Remove",
     onShowPaywall: () -> Unit = {}
 ) {
     if (expanded) {
         val density = LocalDensity.current
         val offsetPx = with(density) {
-            androidx.compose.ui.unit.IntOffset(
-                offset.x.roundToPx(),
-                offset.y.roundToPx()
-            )
+            IntOffset(offset.x.roundToPx(), offset.y.roundToPx())
         }
 
         Popup(
@@ -97,7 +97,9 @@ fun AppContextMenu(
                 onShortcutClick = onShortcutClick,
                 onHideToggle = onHideToggle,
                 onAddToHome = onAddToHome,
+                addToHomeLabel = addToHomeLabel,
                 onRemove = onRemove,
+                removeLabel = removeLabel,
                 onShowPaywall = onShowPaywall
             )
         }
@@ -116,245 +118,147 @@ fun AppContextMenuContent(
     onShortcutClick: (AppShortcut) -> Unit,
     onHideToggle: () -> Unit,
     onAddToHome: (() -> Unit)?,
+    addToHomeLabel: String = "Add to Home",
     onRemove: (() -> Unit)?,
+    removeLabel: String = "Remove",
     onShowPaywall: () -> Unit
 ) {
     val context = LocalContext.current
-    Column(
-        modifier = Modifier.width(IntrinsicSize.Max),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = if (isRightAligned) Alignment.End else Alignment.Start
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+
+    // Single unified minimalist card with subtle internal hairline dividers
+    Surface(
+        modifier = Modifier
+            .width(IntrinsicSize.Max)
+            .widthIn(max = 260.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
-        // TOP ACTION ROW (App Label & Info)
-        MenuSegment {
-            Row(
-                modifier = Modifier
-                    .width(IntrinsicSize.Max)
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable {
-                        onDismissRequest()
+        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+            // Header: App name & Info
+            MinimalMenuRow(
+                text = label,
+                vectorIcon = Icons.Default.Info,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                textWeight = FontWeight.SemiBold,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    try {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.fromParts("package", packageName, null)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         context.startActivity(intent)
+                    } catch (_: Exception) {
                     }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        Icons.Default.Info,
-                        contentDescription = "App Info",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
                 }
-                
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            )
+
+            // Shortcuts
+            if (shortcuts.isNotEmpty()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = dividerColor
                 )
-
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        Icons.Default.Info,
-                        contentDescription = "App Info",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                shortcuts.forEach { shortcut ->
+                    MinimalMenuRow(
+                        text = shortcut.label,
+                        iconModel = shortcut.icon,
+                        fallbackIcon = Icons.Default.Link,
+                        isRightAligned = isRightAligned,
+                        onClick = {
+                            onDismissRequest()
+                            onShortcutClick(shortcut)
+                        }
                     )
                 }
             }
-        }
 
-        // SHORTCUTS SECTION
-        if (shortcuts.isNotEmpty() || onAddToHome != null) {
-            MenuSegment {
-                Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                    shortcuts.forEachIndexed { index, shortcut ->
-                        MenuItem(
-                            text = shortcut.label,
-                            icon = shortcut.icon,
-                            isRightAligned = isRightAligned,
-                            onClick = {
-                                onDismissRequest()
-                                onShortcutClick(shortcut)
-                            }
-                        )
-                        if (index < shortcuts.size - 1 || onAddToHome != null) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                            )
-                        }
+            // Actions (Add to Favorites / Hide)
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+            if (onAddToHome != null) {
+                MinimalMenuRow(
+                    text = addToHomeLabel,
+                    vectorIcon = Icons.Default.AddHome,
+                    isRightAligned = isRightAligned,
+                    onClick = {
+                        onDismissRequest()
+                        onAddToHome()
                     }
-                    
-                    if (onAddToHome != null) {
-                        MenuItem(
-                            text = "Add to Home",
-                            vectorIcon = Icons.Default.AddHome,
-                            isRightAligned = isRightAligned,
-                            onClick = {
-                                onDismissRequest()
-                                onAddToHome()
-                            }
-                        )
+                )
+            }
+            MinimalMenuRow(
+                text = if (isHidden) "Show App" else "Hide App",
+                vectorIcon = Icons.Default.VisibilityOff,
+                trailingBadgeIcon = if (!isPremium) Icons.Default.WorkspacePremium else null,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    if (isPremium) {
+                        onHideToggle()
+                        onDismissRequest()
+                    } else {
+                        onShowPaywall()
                     }
                 }
-            }
-        }
+            )
 
-        // SECONDARY ACTIONS (Hide)
-        MenuSegment(
-            onClick = {
-                if (isPremium) {
-                    onHideToggle()
+            // Remove / Uninstall (muted error text inside the same clean surface)
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+            val isDestructive = onRemove == null
+            val bottomColor = if (isDestructive) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
+            MinimalMenuRow(
+                text = if (onRemove != null) removeLabel else "Uninstall",
+                vectorIcon = if (onRemove != null) Icons.Default.Close else Icons.Default.Delete,
+                iconTint = bottomColor,
+                textColor = bottomColor,
+                isRightAligned = isRightAligned,
+                onClick = {
                     onDismissRequest()
-                } else {
-                    onShowPaywall()
-                }
-            }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        Icons.Default.VisibilityOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-                
-                Text(
-                    text = if (isHidden) "Show App" else "Hide App",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                if (!isPremium) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        Icons.Default.WorkspacePremium,
-                        contentDescription = "Premium",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.tertiary
-                    )
-                }
-
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        Icons.Default.VisibilityOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        // BOTTOM REMOVE/UNINSTALL SEGMENT
-        MenuSegment(
-            color = if (onRemove != null) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
-            onClick = {
-                onDismissRequest()
-                if (onRemove != null) {
-                    onRemove()
-                } else {
-                    try {
-                        val packageUri = Uri.fromParts("package", packageName, null)
-                        val intent = Intent(Intent.ACTION_DELETE, packageUri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (onRemove != null) {
+                        onRemove()
+                    } else {
+                        try {
+                            val packageUri = Uri.fromParts("package", packageName, null)
+                            val intent = Intent(Intent.ACTION_DELETE, packageUri).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
                         }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
+                    }
                 }
-            }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        if (onRemove != null) Icons.Default.Close else Icons.Default.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = if (onRemove != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-                Text(
-                    text = if (onRemove != null) "Remove" else "Uninstall",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (onRemove != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-                    textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start
-                )
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        if (onRemove != null) Icons.Default.Close else Icons.Default.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = if (onRemove != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
-                    )
-                }
-            }
+            )
         }
     }
 }
 
 @Composable
-private fun MenuSegment(
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    onClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit
-) {
-    Surface(
-        modifier = modifier
-            .width(IntrinsicSize.Max)
-            .then(
-                if (onClick != null) Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)
-                else Modifier
-            ),
-        shape = RoundedCornerShape(20.dp),
-        color = color,
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-        ),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun MenuItem(
+private fun MinimalMenuRow(
     text: String,
-    icon: Any? = null,
     vectorIcon: ImageVector? = null,
+    iconModel: Any? = null,
+    fallbackIcon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    textWeight: FontWeight = FontWeight.Normal,
+    trailingBadgeIcon: ImageVector? = null,
     isRightAligned: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -367,36 +271,62 @@ private fun MenuItem(
         horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
     ) {
         if (!isRightAligned) {
-            if (vectorIcon != null) {
-                Icon(vectorIcon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (icon != null) {
-                AsyncImage(model = icon, contentDescription = null, modifier = Modifier.size(24.dp))
-            } else {
-                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            MenuLeadingIcon(vectorIcon, iconModel, fallbackIcon, iconTint)
             Spacer(modifier = Modifier.width(12.dp))
         }
 
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = textWeight,
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start
+            modifier = if (trailingBadgeIcon != null) Modifier.weight(1f, fill = false) else Modifier
         )
+
+        if (trailingBadgeIcon != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = trailingBadgeIcon,
+                contentDescription = "Premium",
+                modifier = Modifier.size(15.dp),
+                tint = MaterialTheme.colorScheme.tertiary
+            )
+        }
 
         if (isRightAligned) {
             Spacer(modifier = Modifier.width(12.dp))
-            if (vectorIcon != null) {
-                Icon(vectorIcon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (icon != null) {
-                AsyncImage(model = icon, contentDescription = null, modifier = Modifier.size(24.dp))
-            } else {
-                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            MenuLeadingIcon(vectorIcon, iconModel, fallbackIcon, iconTint)
         }
+    }
+}
+
+@Composable
+private fun MenuLeadingIcon(
+    vectorIcon: ImageVector?,
+    iconModel: Any?,
+    fallbackIcon: ImageVector?,
+    tint: Color
+) {
+    when {
+        vectorIcon != null -> Icon(
+            imageVector = vectorIcon,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = tint
+        )
+        iconModel != null -> AsyncImage(
+            model = iconModel,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+        fallbackIcon != null -> Icon(
+            imageVector = fallbackIcon,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = tint
+        )
     }
 }
 
