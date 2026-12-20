@@ -3,6 +3,7 @@ package com.smyddevstudio.neoglidelauncher.di
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import com.smyddevstudio.neoglidelauncher.ui.home.components.NeoGlideAppWidgetHost
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -24,6 +25,6 @@ object WidgetModule {
     @Provides
     @Singleton
     fun provideAppWidgetHost(@ApplicationContext context: Context): AppWidgetHost {
-        return AppWidgetHost(context, APP_WIDGET_HOST_ID)
+        return NeoGlideAppWidgetHost(context, APP_WIDGET_HOST_ID)
     }
 }

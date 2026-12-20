@@ -1,6 +1,6 @@
 package com.smyddevstudio.neoglidelauncher.ui.home.components
 
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,11 +11,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -24,12 +28,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -49,6 +51,12 @@ fun WidgetContextMenu(
     label: String,
     shortcuts: List<AppShortcut> = emptyList(),
     onShortcutClick: (AppShortcut) -> Unit = {},
+    canReconfigure: Boolean = false,
+    onReconfigure: (() -> Unit)? = null,
+    canMovePrevPage: Boolean = false,
+    onMovePrevPage: (() -> Unit)? = null,
+    canMoveNextPage: Boolean = false,
+    onMoveNextPage: (() -> Unit)? = null,
     isRightAligned: Boolean = false,
     isBottomAligned: Boolean = false,
     offset: DpOffset = DpOffset(0.dp, 0.dp)
@@ -56,10 +64,7 @@ fun WidgetContextMenu(
     if (expanded) {
         val density = LocalDensity.current
         val offsetPx = with(density) {
-            IntOffset(
-                offset.x.roundToPx(),
-                offset.y.roundToPx()
-            )
+            IntOffset(offset.x.roundToPx(), offset.y.roundToPx())
         }
 
         Popup(
@@ -81,7 +86,13 @@ fun WidgetContextMenu(
                 onDismissRequest = onDismissRequest,
                 onRemove = onRemove,
                 onOpenApp = onOpenApp,
-                onAppInfo = onAppInfo
+                onAppInfo = onAppInfo,
+                canReconfigure = canReconfigure,
+                onReconfigure = onReconfigure,
+                canMovePrevPage = canMovePrevPage,
+                onMovePrevPage = onMovePrevPage,
+                canMoveNextPage = canMoveNextPage,
+                onMoveNextPage = onMoveNextPage
             )
         }
     }
@@ -96,222 +107,175 @@ fun WidgetContextMenuContent(
     onDismissRequest: () -> Unit,
     onRemove: () -> Unit,
     onOpenApp: () -> Unit,
-    onAppInfo: () -> Unit
+    onAppInfo: () -> Unit,
+    canReconfigure: Boolean = false,
+    onReconfigure: (() -> Unit)? = null,
+    canMovePrevPage: Boolean = false,
+    onMovePrevPage: (() -> Unit)? = null,
+    canMoveNextPage: Boolean = false,
+    onMoveNextPage: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
-    Column(
-        modifier = Modifier.width(IntrinsicSize.Max),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = if (isRightAligned) Alignment.End else Alignment.Start
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+
+    // Single unified minimalist card with subtle hairline dividers
+    Surface(
+        modifier = Modifier
+            .width(IntrinsicSize.Max)
+            .widthIn(max = 260.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
-        // TOP ACTION ROW (Label & Info)
-        MenuSegment {
-            Row(
-                modifier = Modifier
-                    .width(IntrinsicSize.Max)
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable {
+        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+            WidgetMenuRow(
+                text = label,
+                vectorIcon = Icons.Default.Info,
+                textWeight = FontWeight.SemiBold,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    onAppInfo()
+                }
+            )
+
+            if (shortcuts.isNotEmpty()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = dividerColor
+                )
+                shortcuts.forEach { shortcut ->
+                    WidgetMenuRow(
+                        text = shortcut.label,
+                        iconModel = shortcut.icon,
+                        isRightAligned = isRightAligned,
+                        onClick = {
+                            onDismissRequest()
+                            onShortcutClick(shortcut)
+                        }
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+            WidgetMenuRow(
+                text = "Open App",
+                vectorIcon = Icons.AutoMirrored.Filled.Launch,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    onOpenApp()
+                }
+            )
+
+            if (canReconfigure && onReconfigure != null) {
+                WidgetMenuRow(
+                    text = "Configure Widget",
+                    vectorIcon = Icons.Default.Tune,
+                    isRightAligned = isRightAligned,
+                    onClick = {
                         onDismissRequest()
-                        onAppInfo()
+                        onReconfigure()
                     }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        Icons.Default.Info,
-                        contentDescription = "App Info",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
                 )
-
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        Icons.Default.Info,
-                        contentDescription = "App Info",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
             }
-        }
 
-        // SHORTCUTS SECTION
-        if (shortcuts.isNotEmpty()) {
-            MenuSegment {
-                Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                    shortcuts.forEachIndexed { index, shortcut ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onDismissRequest()
-                                    onShortcutClick(shortcut)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-                        ) {
-                            if (!isRightAligned) {
-                                AsyncImage(
-                                    model = shortcut.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                            }
-                            Text(
-                                text = shortcut.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (isRightAligned) {
-                                Spacer(modifier = Modifier.width(12.dp))
-                                AsyncImage(
-                                    model = shortcut.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
+            if ((canMovePrevPage && onMovePrevPage != null) || (canMoveNextPage && onMoveNextPage != null)) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = dividerColor
+                )
+                if (canMovePrevPage && onMovePrevPage != null) {
+                    WidgetMenuRow(
+                        text = "Move to Previous Page",
+                        vectorIcon = Icons.AutoMirrored.Filled.ArrowBack,
+                        isRightAligned = isRightAligned,
+                        onClick = {
+                            onDismissRequest()
+                            onMovePrevPage()
                         }
-                        if (index < shortcuts.size - 1) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                            )
+                    )
+                }
+                if (canMoveNextPage && onMoveNextPage != null) {
+                    WidgetMenuRow(
+                        text = "Move to Next Page",
+                        vectorIcon = Icons.AutoMirrored.Filled.ArrowForward,
+                        isRightAligned = isRightAligned,
+                        onClick = {
+                            onDismissRequest()
+                            onMoveNextPage()
                         }
-                    }
+                    )
                 }
             }
-        }
 
-        // PRIMARY ACTION (Open App)
-        MenuSegment(
-            onClick = {
-                onDismissRequest()
-                onOpenApp()
-            }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Launch,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = dividerColor
+            )
+            WidgetMenuRow(
+                text = "Remove",
+                vectorIcon = Icons.Default.Close,
+                iconTint = MaterialTheme.colorScheme.error,
+                textColor = MaterialTheme.colorScheme.error,
+                isRightAligned = isRightAligned,
+                onClick = {
+                    onDismissRequest()
+                    onRemove()
                 }
-                Text(
-                    text = "Open App",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start
-                )
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        Icons.AutoMirrored.Filled.Launch,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        // BOTTOM REMOVE SEGMENT
-        MenuSegment(
-            onClick = {
-                onDismissRequest()
-                onRemove()
-            }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
-            ) {
-                if (!isRightAligned) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-                Text(
-                    text = "Remove",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = if (isRightAligned) TextAlign.End else TextAlign.Start
-                )
-                if (isRightAligned) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
+            )
         }
     }
 }
 
 @Composable
-private fun MenuSegment(
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.surface,
-    onClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit
+private fun WidgetMenuRow(
+    text: String,
+    vectorIcon: ImageVector? = null,
+    iconModel: Any? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    textWeight: FontWeight = FontWeight.Normal,
+    isRightAligned: Boolean = false,
+    onClick: () -> Unit
 ) {
-    Surface(
-        modifier = modifier
-            .width(IntrinsicSize.Max)
-            .border(
-                width = 0.5.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(26.dp)
-            )
-            .then(
-                if (onClick != null) Modifier.clip(RoundedCornerShape(26.dp)).clickable(onClick = onClick)
-                else Modifier
-            ),
-        shape = RoundedCornerShape(26.dp),
-        color = color,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (isRightAligned) Arrangement.End else Arrangement.Start
     ) {
-        content()
+        if (!isRightAligned) {
+            when {
+                vectorIcon != null -> Icon(vectorIcon, null, modifier = Modifier.size(18.dp), tint = iconTint)
+                iconModel != null -> AsyncImage(model = iconModel, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = textWeight,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (isRightAligned) {
+            Spacer(modifier = Modifier.width(12.dp))
+            when {
+                vectorIcon != null -> Icon(vectorIcon, null, modifier = Modifier.size(18.dp), tint = iconTint)
+                iconModel != null -> AsyncImage(model = iconModel, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }

@@ -2,6 +2,9 @@ package com.smyddevstudio.neoglidelauncher.ui.home.components
 
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -48,7 +51,6 @@ import androidx.compose.ui.zIndex
 import com.smyddevstudio.neoglidelauncher.ui.layout.LayoutManager
 import com.smyddevstudio.neoglidelauncher.ui.utils.system.HapticEngine
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 enum class Handle { NONE, TOP, BOTTOM, LEFT, RIGHT, MOVE }
 
@@ -74,18 +76,27 @@ fun NeoGlideWidgetHost(
     unitWidth: Dp,
     unitHeight: Dp,
     isEditing: Boolean,
+    isAnyWidgetEditing: Boolean = false,
     isBlocked: Boolean = false,
+    isCollidingSibling: Boolean = false,
     onHapticFeedback: (HapticEngine.HapticType) -> Unit = {},
     onDragStart: () -> Unit = {},
     onResizeStart: () -> Unit = {},
     onLongClick: () -> Unit = {},
     onClick: () -> Unit = {},
+    onExitEditMode: () -> Unit = {},
     onInteractionUpdate: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     onInteractionEnd: () -> Unit = {},
     onResize: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     content: @Composable (() -> Unit)? = null
 ) {
-    val widgetInfo = appWidgetManager.getAppWidgetInfo(widgetId)
+    val widgetInfo = remember(widgetId) {
+        try {
+            appWidgetManager.getAppWidgetInfo(widgetId)
+        } catch (_: Exception) {
+            null
+        }
+    }
     val density = LocalDensity.current
     val unitWidthPx = with(density) { unitWidth.toPx() }
     val unitHeightPx = with(density) { unitHeight.toPx() }
@@ -94,8 +105,11 @@ fun NeoGlideWidgetHost(
     val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnResizeStart by rememberUpdatedState(onResizeStart)
     val currentOnLongClick by rememberUpdatedState(onLongClick)
+    val currentOnExitEditMode by rememberUpdatedState(onExitEditMode)
     val currentOnInteractionUpdate by rememberUpdatedState(onInteractionUpdate)
+    val currentOnInteractionEnd by rememberUpdatedState(onInteractionEnd)
     val currentIsEditing by rememberUpdatedState(isEditing)
+    val currentIsAnyWidgetEditing by rememberUpdatedState(isAnyWidgetEditing)
     val currentRow by rememberUpdatedState(row)
     val currentCol by rememberUpdatedState(column)
     val currentSpanX by rememberUpdatedState(spanX)
@@ -116,6 +130,16 @@ fun NeoGlideWidgetHost(
     var accumulatedDrag by remember { mutableStateOf(Offset.Zero) }
     var isDragConfirmed by remember { mutableStateOf(false) }
 
+    // Keep snapped preview in sync with persisted DB bounds when idle (fixes stale size on rejected resize)
+    LaunchedEffect(row, column, spanX, spanY, activeHandle) {
+        if (activeHandle == Handle.NONE) {
+            lastSnappedRow = row
+            lastSnappedCol = column
+            lastSnappedSpanX = spanX
+            lastSnappedSpanY = spanY
+        }
+    }
+
     val elevation by animateDpAsState(
         targetValue = if (activeHandle != Handle.NONE) 16.dp else if (isEditing) 8.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
@@ -123,12 +147,11 @@ fun NeoGlideWidgetHost(
     )
 
     val liftScale by animateFloatAsState(
-        targetValue = if (activeHandle == Handle.MOVE) {
-            1.0f + (0.2f / sqrt((spanX * spanY).toDouble()).toFloat()).coerceAtMost(0.2f)
-        } else 1f,
+        targetValue = if (activeHandle == Handle.MOVE) 0.90f else 1f,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
         label = "widgetLiftScale"
     )
+    val showCollisionHighlight = isBlocked || isCollidingSibling
 
     val visualRect = remember(row, column, spanX, spanY, dragDeltaX, dragDeltaY, activeHandle, initialSnapshot) {
         val base = initialSnapshot ?: WidgetBounds(row, column, spanX, spanY)
@@ -199,14 +222,11 @@ fun NeoGlideWidgetHost(
             )
             .width(unitWidth * visualRect[2])
             .height(unitHeight * visualRect[3])
-            .zIndex(if (isEditing || liftScale > 1f) 10f else 0f)
+            .zIndex(if (isEditing || liftScale < 1f) 10f else 0f)
             .graphicsLayer {
                 scaleX = liftScale
                 scaleY = liftScale
-                transformOrigin = TransformOrigin(
-                    grabPoint.x / (unitWidthPx * visualRect[2]),
-                    grabPoint.y / (unitHeightPx * visualRect[3])
-                )
+                transformOrigin = TransformOrigin.Center
             }
     ) {
         Box(
@@ -225,10 +245,10 @@ fun NeoGlideWidgetHost(
                     )
                 }
                 .then(
-                    if (isEditing) {
+                    if (showCollisionHighlight) {
+                        Modifier.border(2.5.dp, Color(0xFFE53935), RoundedCornerShape(28.dp))
+                    } else if (isEditing) {
                         Modifier.border(2.dp, Color.White, RoundedCornerShape(28.dp))
-                    } else if (isBlocked) {
-                        Modifier.border(2.dp, Color.Red, RoundedCornerShape(28.dp))
                     } else Modifier
                 )
                 .pointerInput(widgetId, isEditing) {
@@ -300,36 +320,192 @@ fun NeoGlideWidgetHost(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     AndroidView(
                         factory = { context ->
-                            appWidgetHost.createView(context, widgetId, widgetInfo).apply {
-                                setAppWidget(widgetId, widgetInfo)
-                                setPadding(0, 0, 0, 0)
-                                
-                                val snapFactor = LayoutManager.SNAP_FACTOR
-                                val snapW = (lastSnappedSpanX * snapFactor).roundToInt() / snapFactor
-                                val snapH = (lastSnappedSpanY * snapFactor).roundToInt() / snapFactor
-                                val w = ((unitWidth * snapW) - 8.dp).value.toInt()
-                                val h = ((unitHeight * snapH) - 8.dp).value.toInt()
-                                tag = w to h
-                                updateAppWidgetSize(null, w, h, w, h)
+                            try {
+                                appWidgetHost.createView(context, widgetId, widgetInfo).apply {
+                                    setAppWidget(widgetId, widgetInfo)
+                                    setPadding(0, 0, 0, 0)
+
+                                    if (this is NeoGlideAppWidgetHostView) {
+                                        blockChildTouches = currentIsAnyWidgetEditing && !currentIsEditing
+                                        onBlockedTap = { currentOnExitEditMode() }
+                                        onLongPressStart = { localX, localY ->
+                                            if (!currentIsEditing) {
+                                                onHapticFeedback(HapticEngine.HapticType.LONG_PRESS)
+                                                grabPoint = Offset(localX, localY)
+                                                initialSnapshot = WidgetBounds(currentRow, currentCol, currentSpanX, currentSpanY)
+                                                dragDeltaX = 0f
+                                                dragDeltaY = 0f
+                                                lastSnappedRow = currentRow
+                                                lastSnappedCol = currentCol
+                                                lastSnappedSpanX = currentSpanX
+                                                lastSnappedSpanY = currentSpanY
+                                                isDragConfirmed = false
+                                            }
+                                        }
+                                        onLongPressDragStart = {
+                                            isDragConfirmed = true
+                                            onHapticFeedback(HapticEngine.HapticType.DRAG_START)
+                                            currentOnDragStart()
+                                            activeHandle = Handle.MOVE
+                                        }
+                                        onLongPressDragMove = { dx, dy ->
+                                            dragDeltaX = dx
+                                            dragDeltaY = dy
+                                        }
+                                        onLongPressDragEnd = { dx, dy ->
+                                            onHapticFeedback(HapticEngine.HapticType.DRAG_END)
+                                            val base = initialSnapshot ?: WidgetBounds(currentRow, currentCol, currentSpanX, currentSpanY)
+                                            val snapFactor = LayoutManager.SNAP_FACTOR
+                                            val finalRow = ((base.row + dy / unitHeightPx) * snapFactor).roundToInt() / snapFactor
+                                            val finalCol = ((base.col + dx / unitWidthPx) * snapFactor).roundToInt() / snapFactor
+                                            currentOnResize(
+                                                finalRow.coerceIn(0f, (totalRows - base.spanY).coerceAtLeast(0f)),
+                                                finalCol.coerceIn(0f, (totalColumns - base.spanX).coerceAtLeast(0f)),
+                                                base.spanX,
+                                                base.spanY
+                                            )
+                                            currentOnInteractionEnd()
+                                            activeHandle = Handle.NONE
+                                            dragDeltaX = 0f
+                                            dragDeltaY = 0f
+                                            initialSnapshot = null
+                                            isDragConfirmed = false
+                                        }
+                                        onLongPressTapRelease = {
+                                            if (!currentIsEditing) {
+                                                currentOnLongClick()
+                                            }
+                                            currentOnInteractionEnd()
+                                            activeHandle = Handle.NONE
+                                            dragDeltaX = 0f
+                                            dragDeltaY = 0f
+                                            initialSnapshot = null
+                                            isDragConfirmed = false
+                                        }
+                                        onLongPressCancel = {
+                                            currentOnInteractionEnd()
+                                            activeHandle = Handle.NONE
+                                            dragDeltaX = 0f
+                                            dragDeltaY = 0f
+                                            initialSnapshot = null
+                                            isDragConfirmed = false
+                                        }
+                                    }
+
+                                    val snapFactor = LayoutManager.SNAP_FACTOR
+                                    val snapW = (lastSnappedSpanX * snapFactor).roundToInt() / snapFactor
+                                    val snapH = (lastSnappedSpanY * snapFactor).roundToInt() / snapFactor
+                                    val w = ((unitWidth * snapW) - 8.dp).value.toInt().coerceAtLeast(1)
+                                    val h = ((unitHeight * snapH) - 8.dp).value.toInt().coerceAtLeast(1)
+                                    tag = w to h
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        updateAppWidgetSize(Bundle(), listOf(SizeF(w.toFloat(), h.toFloat())))
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        updateAppWidgetSize(null, w, h, w, h)
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                android.widget.TextView(context).apply {
+                                    text = "Widget unavailable"
+                                    setTextColor(android.graphics.Color.WHITE)
+                                    gravity = android.view.Gravity.CENTER
+                                }
                             }
                         },
                         update = { view ->
-                            val snapFactor = LayoutManager.SNAP_FACTOR
-                            val snapW = (lastSnappedSpanX * snapFactor).roundToInt() / snapFactor
-                            val snapH = (lastSnappedSpanY * snapFactor).roundToInt() / snapFactor
-                            
-                            val w = ((unitWidth * snapW) - 8.dp).value.toInt()
-                            val h = ((unitHeight * snapH) - 8.dp).value.toInt()
-                            
-                            if (view.tag != w to h) {
-                                view.tag = w to h
-                                view.updateAppWidgetSize(null, w, h, w, h)
+                            if (view is NeoGlideAppWidgetHostView) {
+                                view.blockChildTouches = currentIsAnyWidgetEditing && !currentIsEditing
+                                view.onBlockedTap = { currentOnExitEditMode() }
+                                view.onLongPressStart = { localX, localY ->
+                                    if (!currentIsEditing) {
+                                        onHapticFeedback(HapticEngine.HapticType.LONG_PRESS)
+                                        grabPoint = Offset(localX, localY)
+                                        initialSnapshot = WidgetBounds(currentRow, currentCol, currentSpanX, currentSpanY)
+                                        dragDeltaX = 0f
+                                        dragDeltaY = 0f
+                                        lastSnappedRow = currentRow
+                                        lastSnappedCol = currentCol
+                                        lastSnappedSpanX = currentSpanX
+                                        lastSnappedSpanY = currentSpanY
+                                        isDragConfirmed = false
+                                    }
+                                }
+                                view.onLongPressDragStart = {
+                                    isDragConfirmed = true
+                                    onHapticFeedback(HapticEngine.HapticType.DRAG_START)
+                                    currentOnDragStart()
+                                    activeHandle = Handle.MOVE
+                                }
+                                view.onLongPressDragMove = { dx, dy ->
+                                    dragDeltaX = dx
+                                    dragDeltaY = dy
+                                }
+                                view.onLongPressDragEnd = { dx, dy ->
+                                    onHapticFeedback(HapticEngine.HapticType.DRAG_END)
+                                    val base = initialSnapshot ?: WidgetBounds(currentRow, currentCol, currentSpanX, currentSpanY)
+                                    val snapFactor = LayoutManager.SNAP_FACTOR
+                                    val finalRow = ((base.row + dy / unitHeightPx) * snapFactor).roundToInt() / snapFactor
+                                    val finalCol = ((base.col + dx / unitWidthPx) * snapFactor).roundToInt() / snapFactor
+                                    currentOnResize(
+                                        finalRow.coerceIn(0f, (totalRows - base.spanY).coerceAtLeast(0f)),
+                                        finalCol.coerceIn(0f, (totalColumns - base.spanX).coerceAtLeast(0f)),
+                                        base.spanX,
+                                        base.spanY
+                                    )
+                                    currentOnInteractionEnd()
+                                    activeHandle = Handle.NONE
+                                    dragDeltaX = 0f
+                                    dragDeltaY = 0f
+                                    initialSnapshot = null
+                                    isDragConfirmed = false
+                                }
+                                view.onLongPressTapRelease = {
+                                    if (!currentIsEditing) {
+                                        currentOnLongClick()
+                                    }
+                                    currentOnInteractionEnd()
+                                    activeHandle = Handle.NONE
+                                    dragDeltaX = 0f
+                                    dragDeltaY = 0f
+                                    initialSnapshot = null
+                                    isDragConfirmed = false
+                                }
+                                view.onLongPressCancel = {
+                                    currentOnInteractionEnd()
+                                    activeHandle = Handle.NONE
+                                    dragDeltaX = 0f
+                                    dragDeltaY = 0f
+                                    initialSnapshot = null
+                                    isDragConfirmed = false
+                                }
+                            }
+                            if (view is android.appwidget.AppWidgetHostView) {
+                                try {
+                                    val snapFactor = LayoutManager.SNAP_FACTOR
+                                    val snapW = (lastSnappedSpanX * snapFactor).roundToInt() / snapFactor
+                                    val snapH = (lastSnappedSpanY * snapFactor).roundToInt() / snapFactor
+
+                                    val w = ((unitWidth * snapW) - 8.dp).value.toInt().coerceAtLeast(1)
+                                    val h = ((unitHeight * snapH) - 8.dp).value.toInt().coerceAtLeast(1)
+
+                                    if (view.tag != w to h) {
+                                        view.tag = w to h
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            view.updateAppWidgetSize(Bundle(), listOf(SizeF(w.toFloat(), h.toFloat())))
+                                        } else {
+                                            @Suppress("DEPRECATION")
+                                            view.updateAppWidgetSize(null, w, h, w, h)
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                }
                             }
                         },
                         modifier = Modifier
                             .size(unitWidth * lastSnappedSpanX, unitHeight * lastSnappedSpanY)
                             .clip(RoundedCornerShape(24.dp))
-                            .graphicsLayer { alpha = if (isBlocked && !isEditing) 0.5f else 1f }
+                            .graphicsLayer { alpha = if (showCollisionHighlight && !isEditing) 0.72f else 1f }
                     )
                 }
             }
@@ -337,11 +513,11 @@ else if (content != null) {
                 content()
             }
 
-            if (isBlocked && !isEditing) {
+            if (showCollisionHighlight) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Red.copy(alpha = 0.3f), RoundedCornerShape(24.dp))
+                        .background(Color(0xFFE53935).copy(alpha = 0.24f), RoundedCornerShape(24.dp))
                 )
             }
 
@@ -380,6 +556,7 @@ else if (content != null) {
                                             base.spanY
                                         )
                                     }
+                                    currentOnInteractionEnd()
                                     activeHandle = Handle.NONE
                                     dragDeltaX = 0f
                                     dragDeltaY = 0f
@@ -387,6 +564,7 @@ else if (content != null) {
                                     isDragConfirmed = false
                                 },
                                 onDragCancel = {
+                                    currentOnInteractionEnd()
                                     activeHandle = Handle.NONE
                                     dragDeltaX = 0f
                                     dragDeltaY = 0f
@@ -418,6 +596,7 @@ else if (content != null) {
                         val clampedSpanY = finalSpanY.coerceIn(0.5f, (base.row + base.spanY))
                         val adjustedRow = (base.row + base.spanY - clampedSpanY).coerceAtLeast(0f)
                         currentOnResize(adjustedRow, base.col, base.spanX, clampedSpanY)
+                        currentOnInteractionEnd()
                         activeHandle = Handle.NONE; dragDeltaY = 0f; initialSnapshot = null
                     } else {
                         if (activeHandle == Handle.NONE) { 
@@ -442,6 +621,7 @@ else if (content != null) {
                         val finalSpanY = ((base.spanY + dragDeltaY / unitHeightPx) * snapFactor).roundToInt() / snapFactor
                         val clampedSpanY = finalSpanY.coerceIn(0.5f, (totalRows - base.row))
                         currentOnResize(base.row, base.col, base.spanX, clampedSpanY)
+                        currentOnInteractionEnd()
                         activeHandle = Handle.NONE; dragDeltaY = 0f; initialSnapshot = null
                     } else {
                         if (activeHandle == Handle.NONE) {
@@ -467,6 +647,7 @@ else if (content != null) {
                         val clampedSpanX = finalSpanX.coerceIn(0.5f, (base.col + base.spanX))
                         val adjustedCol = (base.col + base.spanX - clampedSpanX).coerceAtLeast(0f)
                         currentOnResize(base.row, adjustedCol, clampedSpanX, base.spanY)
+                        currentOnInteractionEnd()
                         activeHandle = Handle.NONE; dragDeltaX = 0f; initialSnapshot = null
                     } else {
                         if (activeHandle == Handle.NONE) {
@@ -491,6 +672,7 @@ else if (content != null) {
                         val finalSpanX = ((base.spanX + dragDeltaX / unitWidthPx) * snapFactor).roundToInt() / snapFactor
                         val clampedSpanX = finalSpanX.coerceIn(0.5f, (totalColumns - base.col))
                         currentOnResize(base.row, base.col, clampedSpanX, base.spanY)
+                        currentOnInteractionEnd()
                         activeHandle = Handle.NONE; dragDeltaX = 0f; initialSnapshot = null
                     } else {
                         if (activeHandle == Handle.NONE) {
