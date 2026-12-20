@@ -1,4 +1,4 @@
-package com.smyddevstudio.neoglidelauncher.ui.drawer.components.category
+package com.smyddevstudio.neoglidelauncher.ui.settings.categories
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateIntOffsetAsState
@@ -29,7 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.smyddevstudio.neoglidelauncher.domain.model.AppCategory
-import com.smyddevstudio.neoglidelauncher.ui.drawer.DrawerViewModel
+import com.smyddevstudio.neoglidelauncher.ui.settings.SettingsViewModel
 import com.smyddevstudio.neoglidelauncher.ui.utils.icons.resolveIcon
 import com.smyddevstudio.neoglidelauncher.ui.utils.icons.toIcon
 import kotlinx.coroutines.coroutineScope
@@ -40,19 +40,17 @@ import kotlin.math.sign
 @Composable
 fun ManageCategoriesDialog(
     onDismiss: () -> Unit,
-    drawerViewModel: DrawerViewModel,
+    settingsViewModel: SettingsViewModel,
     onRemove: (AppCategory) -> Unit,
     onReorder: (List<String>) -> Unit,
     onUpdate: (AppCategory, String, String?) -> Unit
 ) {
-    val categorizedApps by drawerViewModel.categorizedApps.collectAsState()
+    val manageableCategories by settingsViewModel.manageableCategories.collectAsState()
     var localCategories by remember { mutableStateOf<List<AppCategory>>(emptyList()) }
 
-    LaunchedEffect(categorizedApps) {
-        val newCategories = categorizedApps.map { it.first }.filterNotNull()
-            .filter { it != AppCategory.HIDDEN && it != AppCategory.OTHER }
-        if (localCategories != newCategories) {
-            localCategories = newCategories
+    LaunchedEffect(manageableCategories) {
+        if (localCategories != manageableCategories) {
+            localCategories = manageableCategories
         }
     }
 
@@ -66,16 +64,15 @@ fun ManageCategoriesDialog(
     if (showAddCategory) {
         AddCategoryDialogRefined(
             onDismiss = { showAddCategory = false },
-            drawerViewModel = drawerViewModel,
+            settingsViewModel = settingsViewModel,
             onAddBuiltIn = { name, selected ->
-                drawerViewModel.addBuiltInCategory(name, selected)
+                settingsViewModel.addBuiltInCategory(name, selected)
                 showAddCategory = false
             },
             onAddCustom = { name, icon, selected ->
-                drawerViewModel.addCustomCategory(name, icon, selected)
+                settingsViewModel.addCustomCategory(name, icon, selected)
                 showAddCategory = false
-            },
-            onSwitchToVertical = { showAddCategory = false }
+            }
         )
     }
 
@@ -105,7 +102,7 @@ fun ManageCategoriesDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    "Add, remove, rename, or reorder categories. Long press and drag to change the order in your category rail.",
+                    "Add, remove, rename, or reorder categories. Long press and drag to change the order in your category slider.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -397,7 +394,7 @@ fun <T> Modifier.dragToReorder(
                 if (change.positionChange() != Offset.Zero) change.consume()
             }
 
-            val onDragEnd = {
+            val onDragEnd: () -> Unit = {
                 launch {
                     onStopDrag(itemIndex, itemIndex + listOffset)
                     offsetY.snapTo(0f)

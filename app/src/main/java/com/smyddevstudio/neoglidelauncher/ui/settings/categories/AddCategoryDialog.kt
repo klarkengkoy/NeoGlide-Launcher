@@ -1,9 +1,8 @@
-package com.smyddevstudio.neoglidelauncher.ui.drawer.components.category
+package com.smyddevstudio.neoglidelauncher.ui.settings.categories
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,8 +14,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -40,9 +37,7 @@ import com.smyddevstudio.neoglidelauncher.ui.utils.icons.resolveIcon
 @Composable
 fun AddCategoryDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String, String?) -> Unit,
-    showCapacityWarning: Boolean = false,
-    onSwitchToVertical: () -> Unit = {}
+    onConfirm: (String, String?) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var iconName by remember { mutableStateOf("apps") }
@@ -52,11 +47,6 @@ fun AddCategoryDialog(
         title = { Text("Create Custom Category") },
         text = {
             Column {
-                if (showCapacityWarning) {
-                    CapacityWarning(onSwitchToVertical)
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -118,46 +108,6 @@ fun AddCategoryDialog(
             }
         }
     )
-}
-
-@Composable
-private fun CapacityWarning(onSwitchToVertical: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.Warning,
-                null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    "Horizontal limit reached.",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-                Text(
-                    "New categories might be cut off. Switch to a Vertical Rail for better visibility.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-                TextButton(
-                    onClick = onSwitchToVertical,
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Text("Switch to Vertical Rail")
-                }
-            }
-        }
-    }
 }
 
 @Composable

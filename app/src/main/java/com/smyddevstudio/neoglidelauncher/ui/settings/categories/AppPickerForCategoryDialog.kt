@@ -1,4 +1,4 @@
-package com.smyddevstudio.neoglidelauncher.ui.drawer.components.category
+package com.smyddevstudio.neoglidelauncher.ui.settings.categories
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn

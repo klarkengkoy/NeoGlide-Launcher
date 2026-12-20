@@ -1,7 +1,5 @@
 package com.smyddevstudio.neoglidelauncher.domain.classifier
 
-import android.content.Context
-import com.smyddevstudio.neoglidelauncher.data.repository.CategoryBarType
 import com.smyddevstudio.neoglidelauncher.domain.model.AppCategory
 
 object CategoryFallbackResolver {
@@ -9,22 +7,6 @@ object CategoryFallbackResolver {
     const val MAX_SLOTS = 7
     const val MIN_APPS = 3
     const val DEFAULT_MIN_SCORE = 0.5f
-
-    /**
-     * Dynamically calculates max rail slots based on screen dimensions and CategoryBarType.
-     */
-    fun getMaxRailSlots(context: Context, type: CategoryBarType): Int {
-        if (type == CategoryBarType.NONE) return Int.MAX_VALUE
-        val displayMetrics = context.resources.displayMetrics
-        val isVertical = type == CategoryBarType.LEFT || type == CategoryBarType.RIGHT
-        val totalAvailable = if (isVertical) {
-            (displayMetrics.heightPixels / displayMetrics.density) * 0.9f
-        } else {
-            (displayMetrics.widthPixels / displayMetrics.density) - 32
-        }
-        // 24dp icon + 2dp padding = 26dp per tab
-        return ((totalAvailable + 2) / 26).toInt().coerceAtLeast(1)
-    }
 
     /**
      * One-hop RELATED categories lookup table, preference-ordered.

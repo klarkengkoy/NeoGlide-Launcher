@@ -1,29 +1,35 @@
 package com.smyddevstudio.neoglidelauncher.ui.settings
 
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smyddevstudio.neoglidelauncher.data.billing.BillingManager
-import com.smyddevstudio.neoglidelauncher.data.repository.AppLabelMode
 import com.smyddevstudio.neoglidelauncher.data.repository.AppRepository
 import com.smyddevstudio.neoglidelauncher.data.repository.BadgeStyle
-import com.smyddevstudio.neoglidelauncher.data.repository.CategoryBarType
 import com.smyddevstudio.neoglidelauncher.data.repository.CategoryRepository
 import com.smyddevstudio.neoglidelauncher.data.repository.GridSize
 import com.smyddevstudio.neoglidelauncher.data.repository.HomeRepository
-import com.smyddevstudio.neoglidelauncher.data.repository.HorizontalAnchor
 import com.smyddevstudio.neoglidelauncher.data.repository.SearchProvider
-import com.smyddevstudio.neoglidelauncher.data.repository.SortingMode
 import com.smyddevstudio.neoglidelauncher.data.repository.UserPreferences
 import com.smyddevstudio.neoglidelauncher.data.repository.UserPreferencesRepository
-import com.smyddevstudio.neoglidelauncher.data.repository.VerticalAnchor
 import com.smyddevstudio.neoglidelauncher.domain.model.AppCategory
 import com.smyddevstudio.neoglidelauncher.domain.model.AppModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -33,7 +39,7 @@ class SettingsViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val appRepository: AppRepository,
     private val homeRepository: HomeRepository,
-    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
+    @ApplicationContext private val context: Context,
     private val categoryRepository: CategoryRepository,
     private val billingManager: BillingManager,
 ) : ViewModel() {
@@ -41,14 +47,19 @@ class SettingsViewModel @Inject constructor(
     val productDetails = billingManager.productDetails
     val restoreStatus = billingManager.restoreStatus
 
-    val customCategories: StateFlow<List<com.smyddevstudio.neoglidelauncher.data.local.entity.CategoryEntity>> = categoryRepository.allCategories
+    val allApps: StateFlow<List<AppModel>> = appRepository.allApps
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-    val allApps: StateFlow<List<com.smyddevstudio.neoglidelauncher.domain.model.AppModel>> = appRepository.allApps
+    val recentlyUsedApps: StateFlow<List<AppModel>> = allApps
+        .map { apps ->
+            apps.filter { it.lastUsedTime > 0 }
+                .sortedByDescending { it.lastUsedTime }
+                .take(10)
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -59,8 +70,77 @@ class SettingsViewModel @Inject constructor(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = UserPreferences(categoryBarType = CategoryBarType.BOTTOM)
+            initialValue = UserPreferences()
         )
+
+    val manageableCategories: StateFlow<List<AppCategory>> = combine(
+        allApps,
+        categoryRepository.allCategories,
+        preferencesRepository.userPreferencesFlow
+    ) { apps, dbCategories, prefs ->
+        val overrideMap = dbCategories.associateBy { it.name }
+        val collected = mutableMapOf<String, AppCategory>()
+
+        apps.forEach { app ->
+            val cat = app.category
+            if (cat.name != AppCategory.FOLDER.name &&
+                cat.name != AppCategory.HIDDEN.name &&
+                cat.name != AppCategory.OTHER.name
+            ) {
+                val override = overrideMap[cat.name]
+                collected[cat.name] = if (override != null) {
+                    cat.copy(
+                        label = override.label ?: cat.label,
+                        iconName = override.iconName ?: cat.iconName
+                    )
+                } else {
+                    cat
+                }
+            }
+        }
+
+        dbCategories.forEach { entity ->
+            if (entity.name != AppCategory.FOLDER.name &&
+                entity.name != AppCategory.HIDDEN.name &&
+                entity.name != AppCategory.OTHER.name &&
+                entity.name !in collected
+            ) {
+                collected[entity.name] = AppCategory(
+                    name = entity.name,
+                    isCustom = true,
+                    iconName = entity.iconName,
+                    label = entity.label
+                )
+            }
+        }
+
+        AppCategory.builtInValues.forEach { builtIn ->
+            if (builtIn.name in prefs.orderedCategories &&
+                builtIn.name != AppCategory.OTHER.name &&
+                builtIn.name !in collected
+            ) {
+                val override = overrideMap[builtIn.name]
+                collected[builtIn.name] = if (override != null) {
+                    builtIn.copy(
+                        label = override.label ?: builtIn.label,
+                        iconName = override.iconName ?: builtIn.iconName
+                    )
+                } else {
+                    builtIn
+                }
+            }
+        }
+
+        val orderMap = prefs.orderedCategories.withIndex().associate { it.value to it.index }
+        collected.values.sortedWith(
+            compareBy<AppCategory> { orderMap[it.name] ?: Int.MAX_VALUE }
+                .thenBy { it.displayName.lowercase() }
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
 
     private val _isNotificationServiceEnabled = MutableStateFlow(value = false)
     val isNotificationServiceEnabled = _isNotificationServiceEnabled.asStateFlow()
@@ -81,29 +161,13 @@ class SettingsViewModel @Inject constructor(
         _isUserAuthenticatedForHiddenApps.value = authenticated
     }
 
-    fun launchApp(packageName: String) {
-        appRepository.launchApp(packageName)
-    }
-
     fun checkNotificationPermission() {
         val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)
         _isNotificationServiceEnabled.value = enabledPackages.contains(context.packageName)
     }
 
-    fun setCategoryBarType(type: CategoryBarType) {
-        viewModelScope.launch { preferencesRepository.updateCategoryBarType(type) }
-    }
-
-    fun setSortingMode(mode: SortingMode) {
-        viewModelScope.launch { preferencesRepository.updateSortingMode(mode) }
-    }
-
     fun setGridSize(size: GridSize) {
         viewModelScope.launch { preferencesRepository.updateGridSize(size) }
-    }
-
-    fun setAppLabelMode(mode: AppLabelMode) {
-        viewModelScope.launch { preferencesRepository.updateAppLabelMode(mode) }
     }
 
     fun setSearchProvider(provider: SearchProvider) {
@@ -114,27 +178,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.updateHomeBadgeStyle(style) }
     }
 
-    fun setDrawerBadgeStyle(style: BadgeStyle) {
-        viewModelScope.launch { preferencesRepository.updateDrawerBadgeStyle(style) }
-    }
-
-    fun setRailBadgeStyle(style: BadgeStyle) {
-        viewModelScope.launch { preferencesRepository.updateRailBadgeStyle(style) }
-    }
-
-    fun setUseMonochromeIcons(useMonochrome: Boolean) {
-        viewModelScope.launch { preferencesRepository.updateUseMonochromeIcons(useMonochrome) }
-    }
-
-    fun setShowHiddenApps(show: Boolean) {
-        viewModelScope.launch { preferencesRepository.setShowHiddenApps(show) }
-    }
-
     fun hideApp(packageName: String) {
         viewModelScope.launch {
             preferencesRepository.hideApp(packageName)
-            homeRepository.removeHomeApp(packageName)
-            homeRepository.removeAppFromFolders(packageName)
+            appRepository.setFavorite(packageName, false)
         }
     }
 
@@ -142,43 +189,15 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.unhideApp(packageName) }
     }
 
-    fun updateLastDefaultPromptTime(time: Long) {
-        viewModelScope.launch { preferencesRepository.updateLastDefaultPromptTime(time) }
-    }
-
     fun setLockLayout(lock: Boolean) {
         viewModelScope.launch { preferencesRepository.updateLockLayout(lock) }
-    }
-
-    fun setSwipeDownForNotifications(enable: Boolean) {
-        viewModelScope.launch { preferencesRepository.updateSwipeDownForNotifications(enable) }
-    }
-
-    fun setVerticalAnchor(anchor: VerticalAnchor) {
-        viewModelScope.launch { preferencesRepository.updateVerticalAnchor(anchor) }
-    }
-
-    fun setHorizontalAnchor(anchor: HorizontalAnchor) {
-        viewModelScope.launch { preferencesRepository.updateHorizontalAnchor(anchor) }
-    }
-
-    fun setIconPack(packageName: String?) {
-        viewModelScope.launch { preferencesRepository.updateIconPack(packageName) }
     }
 
     fun setHapticsEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.updateHapticsEnabled(enabled) }
     }
 
-    fun setIsSortReverse(reverse: Boolean) {
-        viewModelScope.launch { preferencesRepository.updateIsSortReverse(reverse) }
-    }
-
-    fun setIsPremium(isPremium: Boolean) {
-        viewModelScope.launch { preferencesRepository.updateIsPremium(isPremium) }
-    }
-
-    fun buyPremium(activity: android.app.Activity, productId: String) {
+    fun buyPremium(activity: Activity, productId: String) {
         billingManager.launchBillingFlow(activity, productId)
     }
 
@@ -190,27 +209,53 @@ class SettingsViewModel @Inject constructor(
         billingManager.resetRestoreStatus()
     }
 
-    fun toggleCategoryEnabled(categoryName: String) {
-        viewModelScope.launch { preferencesRepository.toggleCategoryEnabled(categoryName) }
+    fun addBuiltInCategory(name: String, packageNames: List<String>) {
+        viewModelScope.launch {
+            preferencesRepository.toggleCategoryEnabled(name)
+            appRepository.moveAppsToCategory(packageNames, name)
+            Toast.makeText(context, "Category added with ${packageNames.size} apps.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun addCustomCategory(name: String, iconName: String?, packageNames: List<String>) {
+        viewModelScope.launch {
+            categoryRepository.addCategory(name, iconName)
+            preferencesRepository.toggleCategoryEnabled(name)
+            appRepository.moveAppsToCategory(packageNames, name)
+            Toast.makeText(context, "Category added with ${packageNames.size} apps.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun removeCategory(category: AppCategory) {
+        viewModelScope.launch {
+            if (category.isCustom) {
+                categoryRepository.removeCategory(category.name)
+                preferencesRepository.removeCategoryFromOrder(category.name)
+            } else {
+                preferencesRepository.toggleCategoryEnabled(category.name)
+            }
+            appRepository.reclassifyAppsFromDeletedCategory(category.name)
+            Toast.makeText(context, "Category removed. Apps redistributed.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    suspend fun getRecommendedApps(category: AppCategory): List<String> {
+        return appRepository.getRecommendedAppsForCategory(category)
     }
 
     fun updateCategory(oldCategory: AppCategory, newLabel: String, newIcon: String?) {
         viewModelScope.launch {
             if (oldCategory.isCustom) {
                 if (oldCategory.name != newLabel) {
-                    // Real rename for custom categories (ID change)
                     categoryRepository.updateCategory(oldCategory.name, newLabel, newIcon, null)
                     appRepository.updateAllAppsInCategory(oldCategory.name, newLabel)
                     preferencesRepository.updateCategoryNameInOrder(oldCategory.name, newLabel)
                 } else {
-                    // Only icon change for custom
                     categoryRepository.updateCategory(oldCategory.name, oldCategory.name, newIcon, null)
                 }
             } else {
-                // Label/Icon override for built-in categories
                 categoryRepository.upsertCategoryOverride(oldCategory.name, newLabel, newIcon)
             }
-            // Refresh to update UI and re-classify apps if needed
             appRepository.refreshApps()
         }
     }
@@ -231,37 +276,19 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun resetAppDrawer() {
-        viewModelScope.launch {
-            appRepository.resetDrawer()
-        }
-    }
-
-    fun deleteHomeFolders() {
-        viewModelScope.launch {
-            homeRepository.deleteHomeFolders()
-        }
-    }
-
-    fun dissolveAppDrawerFolders() {
-        viewModelScope.launch {
-            appRepository.dissolveDrawerFolders()
-        }
-    }
-
     fun getAppVersion(): String {
         return try {
             val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            packageInfo.versionName ?: "1.0.0"
+            packageInfo.versionName ?: "1.1.0"
         } catch (_: Exception) {
-            "1.0.0"
+            "1.1.0"
         }
     }
 
     fun getAppBuild(): String {
         return try {
             val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 packageInfo.longVersionCode.toString()
             } else {
                 @Suppress("DEPRECATION")
@@ -273,61 +300,43 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun openAppInfo() {
-        val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = android.net.Uri.fromParts("package", context.packageName, null)
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }
 
-    fun openWallpaperSettings() {
+    fun openAppearanceSettings() {
         try {
-            val intent = android.content.Intent(android.content.Intent.ACTION_SET_WALLPAPER).apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = Intent("android.service.wallpaper.WallpaperService").apply {
+                component = ComponentName(
+                    "com.google.android.apps.wallpaper",
+                    "com.google.android.apps.wallpaper.picker.CategoryPickerActivity"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
         } catch (_: Exception) {
-            // Fallback for some devices
             try {
-                val intent = android.content.Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS).apply {
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(Intent(Intent.ACTION_SET_WALLPAPER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {
                 }
-                context.startActivity(intent)
-            } catch (_: Exception) {}
+            }
         }
     }
 
     fun openDefaultLauncherSettings() {
         try {
-            val intent = android.content.Intent(android.provider.Settings.ACTION_HOME_SETTINGS).apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+            context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
             try {
-                val intent = android.content.Intent(android.provider.Settings.ACTION_SETTINGS).apply {
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            } catch (_: Exception) {}
-        }
-    }
-
-    fun openAppearanceSettings() {
-        try {
-            // Android 12+ Wallpaper & Style intent
-            val intent = android.content.Intent("android.service.wallpaper.WallpaperService").apply {
-                component = android.content.ComponentName("com.google.android.apps.wallpaper", "com.google.android.apps.wallpaper.picker.CategoryPickerActivity")
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
             }
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            // Fallback to general wallpaper settings
-            openWallpaperSettings()
         }
-    }
-
-    fun resetLayout() {
-        // Deprecated by granular reset methods
     }
 }

@@ -8,6 +8,3 @@ sealed interface NeoGlideRoute : NavKey
 
 @Serializable
 data object HomeRoute : NeoGlideRoute
-
-@Serializable
-data class AppDetailRoute(val packageName: String) : NeoGlideRoute
