@@ -4,6 +4,7 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalView
 import com.smyddevstudio.neoglidelauncher.data.repository.UserPreferences
@@ -14,11 +15,14 @@ val LocalHapticEngine = staticCompositionLocalOf<HapticEngine?> { null }
 
 @Composable
 fun rememberHapticFeedback(preferences: UserPreferences): (HapticEngine.HapticType) -> Unit {
-    val hapticEngine = LocalHapticEngine.current ?: return {}
+    val hapticEngine = LocalHapticEngine.current
     val view = LocalView.current
-    return { type ->
-        if (preferences.hapticsEnabled) {
-            hapticEngine.performHapticFeedback(view, type)
+    val enabled = preferences.hapticsEnabled
+    return remember(hapticEngine, view, enabled) {
+        { type ->
+            if (enabled && hapticEngine != null) {
+                hapticEngine.performHapticFeedback(view, type)
+            }
         }
     }
 }

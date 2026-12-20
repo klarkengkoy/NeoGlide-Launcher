@@ -248,11 +248,26 @@ class HomeRepository @Inject constructor(
     }
 
     suspend fun resetHome() = withContext(Dispatchers.IO) {
+        val widgetIds = try {
+            widgetDao.getAllWidgetIds()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        widgetIds.forEach { widgetId ->
+            try {
+                appWidgetHost.deleteAppWidgetId(widgetId)
+            } catch (_: Exception) {
+            }
+        }
         homeAppDao.deleteAllHomeApps()
         widgetDao.deleteAllWidgets()
         folderDao.deleteHomeScreenFolders()
+        appRepository.clearAllFavorites()
         userPreferencesRepository.setFirstInstallRun(isFirst = true)
         appRepository.refreshApps()
+        appRepository.getCoreAppsForProvisioning().take(5).forEach { pkg ->
+            appRepository.setFavorite(pkg, true)
+        }
     }
 
     suspend fun deleteHomeFolders() = withContext(Dispatchers.IO) {

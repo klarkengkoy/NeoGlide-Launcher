@@ -27,6 +27,10 @@ class WidgetRepository @Inject constructor(
         widgetDao.updateWidgetBounds(widgetId, row, column, spanX, spanY)
     }
 
+    suspend fun moveWidgetToPage(widgetId: Int, pageIndex: Int, row: Float, column: Float) = withContext(Dispatchers.IO) {
+        widgetDao.moveWidgetToPage(widgetId, pageIndex, row, column)
+    }
+
     fun startListening() {
         appWidgetHost.startListening()
     }

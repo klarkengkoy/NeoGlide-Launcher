@@ -31,6 +31,12 @@ interface WidgetDao {
     @Query("UPDATE widgets SET `row` = :row, `column` = :column, spanX = :spanX, spanY = :spanY WHERE widgetId = :widgetId")
     suspend fun updateWidgetBounds(widgetId: Int, row: Float, column: Float, spanX: Float, spanY: Float)
 
+    @Query("UPDATE widgets SET pageIndex = :pageIndex, `row` = :row, `column` = :column WHERE widgetId = :widgetId")
+    suspend fun moveWidgetToPage(widgetId: Int, pageIndex: Int, row: Float, column: Float)
+
+    @Query("SELECT widgetId FROM widgets")
+    suspend fun getAllWidgetIds(): List<Int>
+
     @Query("SELECT widgetId FROM widgets WHERE providerPackage = :packageName")
     suspend fun getWidgetIdsByPackageName(packageName: String): List<Int>
 

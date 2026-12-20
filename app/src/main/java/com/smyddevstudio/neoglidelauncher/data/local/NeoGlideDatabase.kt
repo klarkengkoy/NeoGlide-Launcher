@@ -23,7 +23,7 @@ import com.smyddevstudio.neoglidelauncher.data.local.entity.WidgetEntity
         FolderAppEntity::class,
         CategoryEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class NeoGlideDatabase : RoomDatabase() {

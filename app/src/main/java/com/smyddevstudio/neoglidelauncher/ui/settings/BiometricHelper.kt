@@ -1,7 +1,9 @@
 package com.smyddevstudio.neoglidelauncher.ui.settings
 
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -17,9 +19,20 @@ object BiometricHelper {
         onError: (String) -> Unit = {}
     ) {
         val biometricManager = BiometricManager.from(activity)
-        val authenticators = BIOMETRIC_STRONG or DEVICE_CREDENTIAL
-        
-        when (biometricManager.canAuthenticate(authenticators)) {
+        val useModernAuthenticators = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val checkAuthenticators = if (useModernAuthenticators) {
+            BIOMETRIC_STRONG or DEVICE_CREDENTIAL
+        } else {
+            BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+        }
+
+        val canAuth = try {
+            biometricManager.canAuthenticate(checkAuthenticators)
+        } catch (_: Exception) {
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
+        }
+
+        when (canAuth) {
             BiometricManager.BIOMETRIC_SUCCESS -> {
                 val executor = ContextCompat.getMainExecutor(activity)
                 val biometricPrompt = BiometricPrompt(activity, executor,
@@ -39,13 +52,18 @@ object BiometricHelper {
                         }
                     })
 
-                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                val promptInfoBuilder = BiometricPrompt.PromptInfo.Builder()
                     .setTitle(title)
                     .setSubtitle(subtitle)
-                    .setAllowedAuthenticators(authenticators)
-                    .build()
 
-                biometricPrompt.authenticate(promptInfo)
+                if (useModernAuthenticators) {
+                    promptInfoBuilder.setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+                } else {
+                    @Suppress("DEPRECATION")
+                    promptInfoBuilder.setDeviceCredentialAllowed(true)
+                }
+
+                biometricPrompt.authenticate(promptInfoBuilder.build())
             }
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
                 onNoSecurityEnrolled()

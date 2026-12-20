@@ -7,6 +7,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Process
+import androidx.core.content.res.ResourcesCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,12 +68,7 @@ class IconLoader @Inject constructor(
                                     val iconResId = dayArray.getResourceId(day - 1, 0)
                                     dayArray.recycle()
                                     if (iconResId != 0) {
-                                        @Suppress("DEPRECATION")
-                                        icon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                                            resources.getDrawable(iconResId, null)
-                                        } else {
-                                            resources.getDrawable(iconResId)
-                                        }
+                                        icon = ResourcesCompat.getDrawable(resources, iconResId, null)
                                     }
                                 } catch (_: Exception) {
                                 }

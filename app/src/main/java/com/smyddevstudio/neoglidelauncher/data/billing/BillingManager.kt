@@ -17,6 +17,7 @@ import com.smyddevstudio.neoglidelauncher.data.repository.UserPreferencesReposit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -39,7 +40,7 @@ class BillingManager @Inject constructor(
         data class Error(val message: String) : RestoreStatus()
     }
 
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val billingClient = BillingClient.newBuilder(context)
         .setListener(this)
@@ -134,12 +135,12 @@ class BillingManager @Inject constructor(
 
         billingClient.queryPurchasesAsync(inAppParams) { billingResult, purchases ->
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                val hasLifetime = purchases.any { purchase ->
+                val lifetimePurchase = purchases.firstOrNull { purchase ->
                     (purchase.products.contains(PRODUCT_LIFETIME)) &&
                             (purchase.purchaseState == Purchase.PurchaseState.PURCHASED)
                 }
-                if (hasLifetime) {
-                    updatePremiumStatus(true)
+                if (lifetimePurchase != null) {
+                    handlePurchase(lifetimePurchase)
                 } else {
                     // Only check subscriptions if lifetime is not owned
                     checkSubscriptions()
@@ -155,11 +156,15 @@ class BillingManager @Inject constructor(
 
         billingClient.queryPurchasesAsync(subsParams) { billingResult, purchases ->
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                val hasActiveSub = purchases.any { purchase ->
+                val activeSub = purchases.firstOrNull { purchase ->
                     (purchase.products.contains(PRODUCT_MONTHLY) || purchase.products.contains(PRODUCT_YEARLY)) &&
                             purchase.purchaseState == Purchase.PurchaseState.PURCHASED
                 }
-                updatePremiumStatus(hasActiveSub)
+                if (activeSub != null) {
+                    handlePurchase(activeSub)
+                } else {
+                    updatePremiumStatus(false)
+                }
             }
         }
     }
@@ -183,13 +188,13 @@ class BillingManager @Inject constructor(
 
         billingClient.queryPurchasesAsync(inAppParams) { inAppResult, inAppPurchases ->
             if (inAppResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                val hasLifetime = inAppPurchases.any { purchase ->
+                val lifetimePurchase = inAppPurchases.firstOrNull { purchase ->
                     purchase.products.contains(PRODUCT_LIFETIME) &&
                             purchase.purchaseState == Purchase.PurchaseState.PURCHASED
                 }
 
-                if (hasLifetime) {
-                    updatePremiumStatus(true)
+                if (lifetimePurchase != null) {
+                    handlePurchase(lifetimePurchase)
                     _restoreStatus.value = RestoreStatus.Success
                 } else {
                     // Check subscriptions
@@ -199,13 +204,13 @@ class BillingManager @Inject constructor(
 
                     billingClient.queryPurchasesAsync(subsParams) { subsResult, subsPurchases ->
                         if (subsResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                            val hasActiveSub = subsPurchases.any { purchase ->
+                            val activeSub = subsPurchases.firstOrNull { purchase ->
                                 (purchase.products.contains(PRODUCT_MONTHLY) || purchase.products.contains(PRODUCT_YEARLY)) &&
                                         purchase.purchaseState == Purchase.PurchaseState.PURCHASED
                             }
 
-                            if (hasActiveSub) {
-                                updatePremiumStatus(true)
+                            if (activeSub != null) {
+                                handlePurchase(activeSub)
                                 _restoreStatus.value = RestoreStatus.Success
                             } else {
                                 updatePremiumStatus(false)

@@ -46,6 +46,12 @@ interface AppDao {
     @Query("UPDATE apps SET lastUsedTime = :time WHERE packageName = :packageName")
     suspend fun updateLastUsedTime(packageName: String, time: Long)
 
+    @Query("UPDATE apps SET isFavorite = :isFavorite WHERE packageName = :packageName")
+    suspend fun updateFavorite(packageName: String, isFavorite: Boolean)
+
+    @Query("UPDATE apps SET isFavorite = 0")
+    suspend fun clearAllFavorites()
+
     @Query("DELETE FROM apps WHERE packageName = :packageName")
     suspend fun deleteAppByPackageName(packageName: String)
 

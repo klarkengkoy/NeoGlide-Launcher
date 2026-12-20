@@ -2,6 +2,8 @@ package com.smyddevstudio.neoglidelauncher.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.smyddevstudio.neoglidelauncher.data.local.NeoGlideDatabase
 import com.smyddevstudio.neoglidelauncher.data.local.dao.AppDao
 import dagger.Module
@@ -15,6 +17,12 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+    private val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE widgets ADD COLUMN pageIndex INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): NeoGlideDatabase {
@@ -23,7 +31,7 @@ object DatabaseModule {
             NeoGlideDatabase::class.java,
             NeoGlideDatabase.DATABASE_NAME
         )
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(MIGRATION_4_5)
             .build()
     }
 

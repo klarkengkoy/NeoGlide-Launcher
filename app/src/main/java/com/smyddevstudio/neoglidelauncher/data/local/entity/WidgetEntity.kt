@@ -12,5 +12,6 @@ data class WidgetEntity(
     val row: Float = 0f,
     val column: Float = 0f,
     val spanX: Float = 4f,
-    val spanY: Float = 2f
+    val spanY: Float = 2f,
+    val pageIndex: Int = 0
 )

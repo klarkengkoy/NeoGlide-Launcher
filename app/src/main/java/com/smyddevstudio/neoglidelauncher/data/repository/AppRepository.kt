@@ -182,7 +182,8 @@ class AppRepository @Inject constructor(
                     existingCategory = if (forceRecategorize) null else existing?.category,
                     existingHue = if (forceRecalculateColors) null else existing?.dominantHue,
                     existingUserCategorized = if (forceRecategorize) false else (existing?.isUserCategorized ?: false),
-                    existingScoresStr = if (forceRecategorize) null else existing?.topCategoryScores
+                    existingScoresStr = if (forceRecategorize) null else existing?.topCategoryScores,
+                    existingFavorite = existing?.isFavorite ?: false
                 )
             }
             .distinctBy { it.packageName }
@@ -219,7 +220,8 @@ class AppRepository @Inject constructor(
                         existingCategory = existing?.category,
                         existingHue = existing?.dominantHue,
                         existingUserCategorized = existing?.isUserCategorized ?: false,
-                        existingScoresStr = existing?.topCategoryScores
+                        existingScoresStr = existing?.topCategoryScores,
+                        existingFavorite = existing?.isFavorite ?: false
                     )
                 )
             } else {
@@ -249,6 +251,14 @@ class AppRepository @Inject constructor(
         appDao.markAppAsInFolder(packageName)
     }
 
+    suspend fun setFavorite(packageName: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        appDao.updateFavorite(packageName, isFavorite)
+    }
+
+    suspend fun clearAllFavorites() = withContext(Dispatchers.IO) {
+        appDao.clearAllFavorites()
+    }
+
     private fun createAppEntity(
         app: ApplicationInfo,
         classifier: AppCategoryClassifier,
@@ -256,7 +266,8 @@ class AppRepository @Inject constructor(
         existingCategory: String? = null,
         existingHue: Float? = null,
         existingUserCategorized: Boolean = false,
-        existingScoresStr: String? = null
+        existingScoresStr: String? = null,
+        existingFavorite: Boolean = false
     ): AppEntity {
         val installTime = try {
             packageManager.getPackageInfo(app.packageName, 0).firstInstallTime
@@ -290,6 +301,7 @@ class AppRepository @Inject constructor(
             packageName = app.packageName,
             label = label,
             category = finalCategory,
+            isFavorite = existingFavorite,
             installTime = installTime,
             lastUsedTime = existingLastUsedTime,
             dominantHue = hue,
@@ -308,7 +320,7 @@ class AppRepository @Inject constructor(
     }
 
     private fun updateLastUsedTime(packageName: String) {
-        CoroutineScope(Dispatchers.IO).launch {
+        applicationScope.launch(Dispatchers.IO) {
             appDao.updateLastUsedTime(packageName, System.currentTimeMillis())
         }
     }
@@ -376,32 +388,25 @@ class AppRepository @Inject constructor(
         val browserIntent = Intent(Intent.ACTION_VIEW, "https://www.google.com".toUri())
         findDefaultPackage(browserIntent)?.let { if (it !in packages) packages.add(it) }
 
-        // 2. Phone
-        val phoneIntent = Intent(Intent.ACTION_DIAL)
-        findDefaultPackage(phoneIntent)?.let { if (it !in packages) packages.add(it) }
-
-        // 3. Messages
+        // 2. Messaging
         val messagesIntent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_APP_MESSAGING) }
         findDefaultPackage(messagesIntent)?.let { if (it !in packages) packages.add(it) }
 
-        // 4. Camera
-        val cameraIntent = Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-        findDefaultPackage(cameraIntent)?.let { if (it !in packages) packages.add(it) }
+        // 3. Calls
+        val phoneIntent = Intent(Intent.ACTION_DIAL)
+        findDefaultPackage(phoneIntent)?.let { if (it !in packages) packages.add(it) }
 
-        // 5. AI Slot Logic
+        // 4. AI Slot Logic
         val googleApp = "com.google.android.googlequicksearchbox"
         val geminiApp = "com.google.android.apps.bard"
 
         val defaultAssistant = findDefaultPackage(Intent(Intent.ACTION_ASSIST))
 
         val aiPackage = when {
-            // Case 1: Default is Google App -> Try upgrade to Gemini
             defaultAssistant == googleApp -> {
                 if (packageManager.getLaunchIntentForPackage(geminiApp) != null) geminiApp else googleApp
             }
-            // Case 2: Default is something else (Alexa, ChatGPT set as default, etc.)
             defaultAssistant != null -> defaultAssistant
-            // Case 3: No default set -> Look for Gemini, then Google
             else -> {
                 if (packageManager.getLaunchIntentForPackage(geminiApp) != null) {
                     geminiApp
@@ -415,16 +420,21 @@ class AppRepository @Inject constructor(
 
         aiPackage?.let { if (it !in packages) packages.add(it) }
 
-        // Final sanity check for core 4 apps if any were missed by intents
-        if (packages.size < 4) {
+        // 5. Camera
+        val cameraIntent = Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        findDefaultPackage(cameraIntent)?.let { if (it !in packages) packages.add(it) }
+
+        // Final sanity check for core 5 apps if any were missed by intents
+        if (packages.size < 5) {
             val coreFallbacks = listOf(
                 "com.android.chrome",
-                "com.google.android.dialer",
                 "com.google.android.apps.messaging",
+                "com.google.android.dialer",
+                "com.google.android.apps.bard",
                 "com.google.android.GoogleCamera"
             )
             for (pkg in coreFallbacks) {
-                if (packages.size >= 4) break
+                if (packages.size >= 5) break
                 if ((pkg !in packages) && (packageManager.getLaunchIntentForPackage(pkg) != null)) {
                     packages.add(pkg)
                 }
