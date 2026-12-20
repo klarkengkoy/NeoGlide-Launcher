@@ -12,7 +12,11 @@ plugins {
 
 android {
     namespace = "com.smyddevstudio.neoglidelauncher"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.smyddevstudio.neoglidelauncher"
@@ -72,12 +76,6 @@ android {
 
     buildFeatures {
         compose = true
-    }
-}
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
-    compilerOptions {
-        freeCompilerArgs.add("-Xannotation-default-target=param-property")
     }
 }
 
