@@ -5,7 +5,7 @@ NeoGlide Launcher is an Android launcher that groups apps into categories. A cat
 ## Showcase
 
 <p align="center">
-  <a href="https://klarkengkoy.github.io/klarkengkoy/#neoglide-title"><img src="https://raw.githubusercontent.com/klarkengkoy/klarkengkoy/main/assets/portfolio-button.svg" alt="View NeoGlide Launcher in my portfolio" width="240" height="56" /></a>
+  <a href="https://klarkengkoy.github.io/klarkengkoy/#neoglide-title"><img src="assets/showcase-button.svg" alt="View NeoGlide Showcase" width="300" height="56" /></a>
 </p>
 
 ## Key Features
